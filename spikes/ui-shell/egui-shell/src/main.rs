@@ -3950,9 +3950,12 @@ fn scale_preview(ui: &egui::Ui, rect: egui::Rect, k: f32, message: f32) {
 /// empty. It is fixed to the view (it does not scroll), costs about a hundred
 /// small shapes, and never asks for a repaint.
 fn chat_pattern(painter: &egui::Painter, rect: egui::Rect) {
-    const TILE: f32 = 56.0;
+    /// Motifs are 5x the first version (Maxim asked); the grid grows less
+    /// so the chat still has a few of them on screen.
+    const K: f32 = 5.0;
+    const TILE: f32 = 150.0;
     let color = pal().pattern;
-    let stroke = Stroke::new(1.2, color);
+    let stroke = Stroke::new(2.4, color);
     let cols = (rect.width() / TILE).ceil() as i32 + 1;
     let rows = (rect.height() / TILE).ceil() as i32 + 1;
     for row in 0..rows {
@@ -3960,7 +3963,8 @@ fn chat_pattern(painter: &egui::Painter, rect: egui::Rect) {
             // Cheap hash so neighbours differ but every frame looks the same.
             let h = (col.wrapping_mul(73_856_093) ^ row.wrapping_mul(19_349_663)) as u32;
             let shift = if row % 2 == 1 { TILE / 2.0 } else { 0.0 };
-            let jitter = Vec2::new(((h >> 4) % 13) as f32 - 6.0, ((h >> 8) % 13) as f32 - 6.0);
+            let jitter =
+                Vec2::new(((h >> 4) % 13) as f32 - 6.0, ((h >> 8) % 13) as f32 - 6.0) * 2.0;
             let c = rect.min
                 + Vec2::new(
                     col as f32 * TILE + shift + TILE / 2.0,
@@ -3969,28 +3973,30 @@ fn chat_pattern(painter: &egui::Painter, rect: egui::Rect) {
                 + jitter;
             match h % 6 {
                 0 => {
-                    painter.circle_stroke(c, 5.0, stroke);
+                    painter.circle_stroke(c, 5.0 * K, stroke);
                 }
                 1 => {
-                    painter.line_segment([c - Vec2::X * 4.0, c + Vec2::X * 4.0], stroke);
-                    painter.line_segment([c - Vec2::Y * 4.0, c + Vec2::Y * 4.0], stroke);
+                    painter.line_segment([c - Vec2::X * 4.0 * K, c + Vec2::X * 4.0 * K], stroke);
+                    painter.line_segment([c - Vec2::Y * 4.0 * K, c + Vec2::Y * 4.0 * K], stroke);
                 }
                 2 => {
-                    let points = (0..9)
+                    let points = (0..33)
                         .map(|i| {
-                            let t = i as f32 / 8.0;
+                            let t = i as f32 / 32.0;
                             c + Vec2::new(t * 16.0 - 8.0, (t * std::f32::consts::TAU).sin() * 3.0)
+                                * K
                         })
                         .collect();
                     painter.add(egui::Shape::line(points, stroke));
                 }
                 3 => {
-                    painter.circle_filled(c, 2.0, color);
+                    painter.circle_filled(c, 2.0 * K, color);
                 }
                 4 => {
                     // Voice bars.
                     for (i, h) in [4.0, 9.0, 6.0].into_iter().enumerate() {
-                        let x = c.x - 4.0 + i as f32 * 4.0;
+                        let x = c.x + (i as f32 * 4.0 - 4.0) * K;
+                        let h = h * K;
                         painter.line_segment(
                             [egui::pos2(x, c.y - h / 2.0), egui::pos2(x, c.y + h / 2.0)],
                             stroke,
@@ -3998,8 +4004,13 @@ fn chat_pattern(painter: &egui::Painter, rect: egui::Rect) {
                     }
                 }
                 _ => {
-                    let r = egui::Rect::from_center_size(c, Vec2::splat(8.0));
-                    painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+                    let r = egui::Rect::from_center_size(c, Vec2::splat(8.0 * K));
+                    painter.rect_stroke(
+                        r,
+                        CornerRadius::same(10),
+                        stroke,
+                        egui::StrokeKind::Middle,
+                    );
                 }
             }
         }
