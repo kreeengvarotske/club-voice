@@ -25,7 +25,8 @@ is the `--exit-after` timer. It is registered each frame but fires only at
 the exit time.
 
 Conclusion: the egui shell has no idle or minimized repaint loop on this
-machine; frames follow input only. The higher frame counts in the
-2026-11-28 run are consistent with input during that run, not a loop.
+machine; frames follow input only. The 2026-11-28 counts (75 idle,
+141 minimized per 60 s) were taken on build fef13bd and may include input
+or window events during that run; that was not logged, so it is not proven.
 R4 has to be checked again in the real client with network and voice,
 where snapshot pushes and speaking indicators will request repaints.
