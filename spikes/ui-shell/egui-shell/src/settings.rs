@@ -20,6 +20,9 @@ pub struct Settings {
     pub message_size: f32,
     pub output_volume: u8,
     pub voice_activity: bool,
+    pub light_theme: bool,
+    /// Faint pattern behind the chat.
+    pub chat_pattern: bool,
     /// Action name to key text ("F8", "Ctrl+ArrowUp"), or `None` when unset.
     pub keys: Vec<(String, Option<String>)>,
 }
@@ -31,6 +34,8 @@ impl Default for Settings {
             message_size: DEFAULT_MESSAGE_SIZE,
             output_volume: 100,
             voice_activity: false,
+            light_theme: false,
+            chat_pattern: true,
             keys: Vec::new(),
         }
     }
@@ -67,6 +72,8 @@ impl Settings {
                 .as_u64()
                 .map_or(d.output_volume, |x| x.min(100) as u8),
             voice_activity: v["voice_activity"].as_bool().unwrap_or(d.voice_activity),
+            light_theme: v["theme"].as_str().map_or(d.light_theme, |t| t == "light"),
+            chat_pattern: v["chat_pattern"].as_bool().unwrap_or(d.chat_pattern),
             keys,
         }
     }
@@ -87,6 +94,8 @@ impl Settings {
             "message_size": self.message_size,
             "output_volume": self.output_volume,
             "voice_activity": self.voice_activity,
+            "theme": if self.light_theme { "light" } else { "dark" },
+            "chat_pattern": self.chat_pattern,
             "keys": keys,
         })
     }
@@ -134,6 +143,8 @@ mod tests {
             message_size: 18.0,
             output_volume: 70,
             voice_activity: true,
+            light_theme: true,
+            chat_pattern: false,
             keys: vec![("mute".into(), Some("F9".into())), ("ptt".into(), None)],
         };
         let back = Settings::from_json(&s.to_json());
@@ -141,6 +152,7 @@ mod tests {
         assert_eq!(back.message_size, 18.0);
         assert_eq!(back.output_volume, 70);
         assert!(back.voice_activity);
+        assert!(back.light_theme && !back.chat_pattern);
         assert!(back.keys.contains(&("ptt".into(), None)));
         let odd =
             Settings::from_json(&json!({"scale": 7.0, "message_size": 2.0, "output_volume": 900}));

@@ -389,6 +389,9 @@ struct ShellApp {
     scale_applied: bool,
     /// Size of chat message text, in points before scaling.
     message_size: f32,
+    light_theme: bool,
+    /// Faint wallpaper behind the chat.
+    chat_pattern: bool,
     settings_open: bool,
     /// The scale dialog is open with this value; nothing changes until Save.
     scale_preview: Option<f32>,
@@ -469,6 +472,8 @@ impl ShellApp {
             scale: 1.0,
             scale_applied: false,
             message_size: settings::DEFAULT_MESSAGE_SIZE,
+            light_theme: false,
+            chat_pattern: true,
             settings_open: false,
             scale_preview: None,
             binds: BindSlot::ALL
@@ -1057,6 +1062,9 @@ impl ShellApp {
         let st = settings::Settings::load();
         self.scale = st.scale;
         self.message_size = st.message_size;
+        self.light_theme = st.light_theme;
+        self.chat_pattern = st.chat_pattern;
+        LIGHT_THEME.store(st.light_theme, std::sync::atomic::Ordering::Relaxed);
         self.output_volume = st.output_volume;
         self.talk_mode = if st.voice_activity {
             TalkMode::VoiceActivity
@@ -1077,12 +1085,21 @@ impl ShellApp {
             message_size: self.message_size,
             output_volume: self.output_volume,
             voice_activity: self.talk_mode == TalkMode::VoiceActivity,
+            light_theme: self.light_theme,
+            chat_pattern: self.chat_pattern,
             keys: BindSlot::ALL
                 .iter()
                 .map(|s| (s.id().to_string(), self.bind(*s).map(Bind::text)))
                 .collect(),
         }
         .save();
+    }
+
+    fn set_theme(&mut self, ctx: &egui::Context, light: bool) {
+        self.light_theme = light;
+        LIGHT_THEME.store(light, std::sync::atomic::Ordering::Relaxed);
+        style(ctx);
+        self.save_settings();
     }
 
     /// Apply the interface scale, and keep the window big enough for it.
@@ -1883,11 +1900,7 @@ impl ShellApp {
                 } => {
                     let speaking = self.local.speaking.contains(id);
                     avatar(ui, &row.label, speaking, 20.0);
-                    let mut name = RichText::new(&row.label).color(if speaking {
-                        pal().text
-                    } else {
-                        pal().text
-                    });
+                    let mut name = RichText::new(&row.label).color(pal().text);
                     if speaking {
                         name = name.strong();
                     }
@@ -2137,6 +2150,9 @@ impl ShellApp {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                if self.chat_pattern {
+                    chat_pattern(ui.painter(), ui.clip_rect());
+                }
                 if let Some(note) = &self.history_note {
                     ui.label(RichText::new(note).color(pal().dim));
                 } else if self.local.chat.is_empty() {
@@ -2293,6 +2309,9 @@ impl ShellApp {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                if self.chat_pattern {
+                    chat_pattern(ui.painter(), ui.clip_rect());
+                }
                 let lines = self.dms.lines(id);
                 if lines.is_empty() {
                     let name = who.as_ref().map_or("them", |(n, _)| n.as_str());
@@ -2403,7 +2422,7 @@ impl ShellApp {
                         FontId::proportional(13.0),
                         pal().text,
                     );
-                    let name_color = if speaking { pal().text } else { pal().text };
+                    let name_color = pal().text;
                     let name = if m.is_self {
                         format!("{} (you)", m.name)
                     } else {
@@ -3114,6 +3133,26 @@ impl ShellApp {
                 });
                 egui::Frame::new().fill(pal().raised).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
                     ui.label(RichText::new("Rotate to B after this round.").size(self.message_size).color(pal().text));
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Theme").on_hover_text("Dark or light colours for the whole window.");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut light = self.light_theme;
+                        ui.selectable_value(&mut light, true, "Light");
+                        ui.selectable_value(&mut light, false, "Dark");
+                        if light != self.light_theme {
+                            self.set_theme(ctx, light);
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Chat background").on_hover_text("A faint pattern behind the chat. Messages stay on plain bubbles.");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.checkbox(&mut self.chat_pattern, "Pattern").changed() {
+                            self.save_settings();
+                        }
+                    });
                 });
                 section(ui, "Voice");
                 ui.label("Volume").on_hover_text("How loud everyone is for you.");
@@ -3907,9 +3946,70 @@ fn scale_preview(ui: &egui::Ui, rect: egui::Rect, k: f32, message: f32) {
     }
 }
 
-/// Chat lines in blocks: yours on the right, others on the left. A thin
-/// line separates blocks; a block ends when the author changes or more
-/// than three minutes pass.
+/// A faint wallpaper behind the chat so the middle of the window is not
+/// empty. It is fixed to the view (it does not scroll), costs about a hundred
+/// small shapes, and never asks for a repaint.
+fn chat_pattern(painter: &egui::Painter, rect: egui::Rect) {
+    const TILE: f32 = 56.0;
+    let color = pal().pattern;
+    let stroke = Stroke::new(1.2, color);
+    let cols = (rect.width() / TILE).ceil() as i32 + 1;
+    let rows = (rect.height() / TILE).ceil() as i32 + 1;
+    for row in 0..rows {
+        for col in 0..cols {
+            // Cheap hash so neighbours differ but every frame looks the same.
+            let h = (col.wrapping_mul(73_856_093) ^ row.wrapping_mul(19_349_663)) as u32;
+            let shift = if row % 2 == 1 { TILE / 2.0 } else { 0.0 };
+            let jitter = Vec2::new(((h >> 4) % 13) as f32 - 6.0, ((h >> 8) % 13) as f32 - 6.0);
+            let c = rect.min
+                + Vec2::new(
+                    col as f32 * TILE + shift + TILE / 2.0,
+                    row as f32 * TILE + TILE / 2.0,
+                )
+                + jitter;
+            match h % 6 {
+                0 => {
+                    painter.circle_stroke(c, 5.0, stroke);
+                }
+                1 => {
+                    painter.line_segment([c - Vec2::X * 4.0, c + Vec2::X * 4.0], stroke);
+                    painter.line_segment([c - Vec2::Y * 4.0, c + Vec2::Y * 4.0], stroke);
+                }
+                2 => {
+                    let points = (0..9)
+                        .map(|i| {
+                            let t = i as f32 / 8.0;
+                            c + Vec2::new(t * 16.0 - 8.0, (t * std::f32::consts::TAU).sin() * 3.0)
+                        })
+                        .collect();
+                    painter.add(egui::Shape::line(points, stroke));
+                }
+                3 => {
+                    painter.circle_filled(c, 2.0, color);
+                }
+                4 => {
+                    // Voice bars.
+                    for (i, h) in [4.0, 9.0, 6.0].into_iter().enumerate() {
+                        let x = c.x - 4.0 + i as f32 * 4.0;
+                        painter.line_segment(
+                            [egui::pos2(x, c.y - h / 2.0), egui::pos2(x, c.y + h / 2.0)],
+                            stroke,
+                        );
+                    }
+                }
+                _ => {
+                    let r = egui::Rect::from_center_size(c, Vec2::splat(8.0));
+                    painter.rect_stroke(r, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+                }
+            }
+        }
+    }
+}
+
+/// Chat lines in blocks: yours on the right, others on the left. Each line
+/// sits in a framed bubble that covers the wallpaper; the first bubble of a
+/// block carries the author and time. A thin line separates blocks; a block
+/// ends when the author changes or more than three minutes pass.
 fn chat_log(ui: &mut egui::Ui, lines: &[model::ChatLine], me: &str, message_size: f32) {
     let breaks = model::chat_breaks(lines);
     let width = ui.available_width();
@@ -3925,7 +4025,7 @@ fn chat_log(ui: &mut egui::Ui, lines: &[model::ChatLine], me: &str, message_size
                 .hline(r.x_range(), r.center().y, Stroke::new(1.0, pal().line));
             ui.add_space(6.0);
         } else {
-            ui.add_space(2.0);
+            ui.add_space(3.0);
         }
         let align = if mine {
             egui::Align::Max
@@ -3933,34 +4033,61 @@ fn chat_log(ui: &mut egui::Ui, lines: &[model::ChatLine], me: &str, message_size
             egui::Align::Min
         };
         ui.with_layout(egui::Layout::top_down(align), |ui| {
-            if new_block {
-                ui.horizontal(|ui| {
-                    if mine {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new("You").strong().color(pal().accent));
-                            ui.label(RichText::new(&line.time).small().color(pal().muted));
-                        });
-                    } else {
-                        ui.label(RichText::new(&line.author).strong().color(pal().text));
-                        ui.label(RichText::new(&line.time).small().color(pal().muted));
-                    }
-                });
-            }
-            let fill = if mine { pal().active_row } else { pal().raised };
+            let fill = if mine { pal().own_bubble } else { pal().raised };
             egui::Frame::new()
                 .fill(fill)
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(10, 6))
+                .stroke(Stroke::new(1.0, pal().line))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(11, 7))
                 .show(ui, |ui| {
-                    ui.set_max_width(bubble_max);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&line.text)
-                                .size(message_size)
-                                .color(pal().text),
-                        )
-                        .wrap(),
-                    );
+                    // Width of the widest line, so a right-aligned bubble
+                    // hugs its text instead of spanning the column.
+                    let measure = |text: &str, font: FontId| {
+                        ui.painter()
+                            .layout_no_wrap(text.to_owned(), font, pal().text)
+                            .size()
+                            .x
+                    };
+                    let body = ui.style().text_styles[&egui::TextStyle::Body].clone();
+                    let small = ui.style().text_styles[&egui::TextStyle::Small].clone();
+                    let mut want = measure(&line.text, FontId::proportional(message_size));
+                    if new_block {
+                        let who = if mine { "You" } else { line.author.as_str() };
+                        want = want.max(
+                            measure(who, body)
+                                + measure(&line.time, small)
+                                + ui.spacing().item_spacing.x
+                                + 4.0,
+                        );
+                    }
+                    ui.set_max_width(bubble_max.min(want + 1.0));
+                    ui.vertical(|ui| {
+                        if new_block {
+                            // Sized to its content, so short bubbles stay short.
+                            ui.allocate_ui_with_layout(
+                                Vec2::ZERO,
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    if mine {
+                                        ui.label(RichText::new("You").strong().color(pal().accent));
+                                    } else {
+                                        ui.label(
+                                            RichText::new(&line.author).strong().color(pal().text),
+                                        );
+                                    }
+                                    ui.label(RichText::new(&line.time).small().color(pal().muted));
+                                },
+                            );
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&line.text)
+                                    .size(message_size)
+                                    .color(pal().text),
+                            )
+                            .wrap(),
+                        );
+                    });
                 });
         });
     }
@@ -4147,8 +4274,10 @@ fn main() -> eframe::Result {
         "Club Voice (egui shell)",
         native,
         Box::new(move |cc| {
+            // Settings first: they pick the theme that style() applies.
+            let app = ShellApp::new(options);
             style(&cc.egui_ctx);
-            Ok(Box::new(ShellApp::new(options)))
+            Ok(Box::new(app))
         }),
     )
 }

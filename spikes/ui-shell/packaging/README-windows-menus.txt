@@ -49,6 +49,7 @@ Rooms, chat and keys
 Settings (top bar)
   - Interface size 67% to 200%: pick a size, check the preview, press Save.
   - Message text size is separate.
+  - Theme: Dark or Light. Chat background pattern can be turned off.
   - Settings are saved in %LOCALAPPDATA%\Club Voice\egui-settings.json
     (no passwords or keys).
 

@@ -154,6 +154,11 @@ listener flag; the client keeps the mic off) and the Team B member limit
   preview. It applies only on Save. Larger sizes raise the minimum window size
   and grow the window if needed. Message text size (11 to 24) is separate.
   Every setting has a short hover hint.
+- Theme: Dark or Light (Settings, Appearance), applied at once. Colours come
+  from one palette per theme (`pal()` in the egui shell).
+- Chat background: a faint, fixed pattern behind the chat (on by default, can
+  be turned off). Messages sit in framed bubbles that cover it; the first
+  bubble of a block carries the author and time.
 - Settings are kept in `Club Voice/egui-settings.json` under the user data
   directory, with no passwords or keys. `CV_NO_SETTINGS=1` turns this off.
 
