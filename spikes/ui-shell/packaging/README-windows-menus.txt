@@ -1,37 +1,41 @@
-Club Voice - test interface with menus (egui), Windows x64
+Club Voice - desktop client (egui), Windows x64
 Source: branch BRANCH_PLACEHOLDER, commit SHA_PLACEHOLDER, spikes/ui-shell
 
 What this is
-  The Club Voice main window with its menus, built with egui. The demo
-  shows FAKE data only and talks to a fake server inside the program.
-  No network, no audio, the microphone is never opened. Nothing is installed.
+  The Club Voice desktop client. It connects to a real Club Voice v5
+  server (rooms, room chat with history, voice), or opens a demo club with
+  fake people and a fake server inside the program. Nothing is installed.
 
 How to run
   1. Unzip anywhere.
   2. Double-click cv-shell-egui.exe.
      Windows SmartScreen may warn because the file is unsigned:
      "More info" -> "Run anyway".
-  3. The app starts empty, with no rooms and no people. Connecting to a
-     real server is not in this build yet. To look around, pick a role
-     under "See the demo as" and press "Open demo".
-  To leave the demo: server name at the top -> "Exit demo".
+  3. To connect to a server, fill in:
+       Server address    for example 192.168.1.20:40772
+       Your name         how others see you
+       Server password   from the server owner (16 to 128 characters)
+       Certificate or invitation
+                         for a private server: drop club-voice.der or a
+                         .cvjoin file on the window (or type its path).
+     The app checks the server's certificate before it sends the password.
+  4. Or pick a role under "See the demo as" and press "Open demo".
 
-What to try
-  - Click or right-click a participant: volume for you, "Don't hear",
-    and (as moderator or owner) Move to room and Disconnect.
-  - Right-click a room or press its "..." button: Join, Join as listener,
-    room management for managers and the owner.
-  - Double-click a room to join it. Briefing and Team B ask for a password:
-    club-voice-demo. Try a wrong one first. Team B is full on purpose.
-  - Click the server name at the top: copy invite, saved servers,
-    disconnect and reconnect.
-  - Devices in the bottom bar: microphone, output, push to talk or voice
-    activity. The device lists are fake.
-  - Leave room takes you to the Lobby.
-  Greyed items say why they are unavailable. Things marked
-  "Not in this test build yet" are planned.
+On a real server
+  - Double-click a room to join it. Locked rooms ask for their password.
+  - The microphone stays off until you press "Mic off" in the bottom bar.
+    Push to talk: hold F8 while the Club Voice window is focused. Voice
+    activity (Devices -> How you talk) sends whenever the mic is on.
+  - "Sound on" switches what you hear on and off (deafen).
+  - Click a person: their volume for you, "Don't hear".
+  - Server address at the top -> Disconnect. Reconnect comes back to the
+    same server.
+  - Private messages are not in the v5 server yet, so that item is greyed.
+  - Chat times are shown in UTC.
+  The microphone and output can be picked under Devices; the choice is
+  used the next time you connect.
 
 What we want to hear back
-  Which menu items are unclear or in the wrong place, any wording that
-  confuses, anything that looks broken, your Windows version and screen
-  scale (100%, 125%...).
+  Whether sign-in, rooms, chat and voice work for you, anything that
+  looks broken or confusing, your Windows version and screen scale.
+  Please do not send passwords or key files in reports.

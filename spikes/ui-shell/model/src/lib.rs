@@ -365,6 +365,15 @@ pub fn error_text(code: &str) -> (String, String) {
         "busy" => ("The server is busy.", "Wait a moment and try again."),
         "room_has_children" => ("Remove the subrooms first.", "A room with subrooms cannot be deleted."),
         "invalid_parent" => ("That room cannot be placed there.", "Choose another parent room."),
+        "room_limit" => ("The server has as many rooms as it allows.", "Delete a room you no longer need first."),
+        "name_already_used" => ("A room with that name already exists.", "Pick another name."),
+        "unknown_member" => ("That person is no longer on the server.", "The member list shows who is here now."),
+        "storage_unavailable" => ("The server could not save this change.", "Try again later. If it repeats, tell the server owner."),
+        "protected_room" => ("This room cannot be changed or deleted.", "Lobby, Team A and Team B always stay."),
+        "room_occupied" => ("People are still in this room.", "Move everyone out first."),
+        "identity_in_use" => ("You are already connected from another window.", "Close the other Club Voice window and reconnect."),
+        "role_limit" => ("The server has as many staff in that role as it allows.", "Remove the role from someone else first."),
+        "invalid_request" => ("The server did not understand the request.", "Check that the app and the server are the same version."),
         other => return (format!("The server refused the request ({other})."), "Try again. If it repeats, report the code.".to_string()),
     };
     (t.to_string(), h.to_string())
@@ -889,9 +898,16 @@ mod tests {
 
     #[test]
     fn every_contract_error_has_plain_text() {
-        for code in ["wrong_password", "entry_restricted", "room_full", "missing_room", "permission_denied", "busy", "room_has_children", "invalid_parent", "something_new"] {
+        // Every v5 error (docs/ROOM_PROTOCOL_V5.md at c56ce1d) has its own words.
+        let v5 = [
+            "invalid_request", "permission_denied", "entry_restricted", "wrong_password", "missing_room", "room_full",
+            "room_limit", "name_already_used", "unknown_member", "storage_unavailable", "busy", "protected_room",
+            "room_occupied", "room_has_children", "invalid_parent", "identity_in_use", "role_limit",
+        ];
+        for code in v5 {
             let (text, hint) = error_text(code);
             assert!(!text.is_empty() && !hint.is_empty(), "{code}");
+            assert!(!text.starts_with("The server refused the request"), "{code} falls back to the generic text");
         }
         assert!(error_text("something_new").0.contains("something_new"));
     }

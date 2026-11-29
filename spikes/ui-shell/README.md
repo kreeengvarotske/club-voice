@@ -40,6 +40,48 @@ popover, change volume, mute locally, send a chat line, toggle mic and sound.
 In the Slint and iced shells, Saved servers, Devices, Move, Disconnect and
 Leave are placeholders.
 
+## Real server (egui shell, v5)
+
+The egui shell is the main desktop client. It connects with the server
+team's `club-voice-client` crate, pinned to `codex/v5-team-handoff` at
+c56ce1d (`desktop` feature), in `egui-shell/src/net.rs`:
+
+- Sign-in: address, name, server password (16 to 128 characters), and for a
+  private server its `club-voice.der` or a `.cvjoin` invitation (type the
+  path or drop the file on the window). The certificate name is
+  `club-voice.test`. TLS checks the certificate before the password goes out
+  on the admission stream. The password stays in memory for Reconnect only.
+- Identity: the same per-server key file as the server team's client
+  (`Club Voice/identities/<sha256>.key` under the user data directory), sent
+  with `identify`. If it is refused, the client asks for the plain list.
+- Rooms: one reply per request, matched to what asked for it; `rooms-changed`
+  triggers one `list` at a time, plus one more if a change arrives meanwhile.
+- Chat: with `room_chat_submission` each line is bound to its room and the
+  draft stays until the server answers `accepted`. A new room loads its saved
+  history. Older servers use the broadcast path. No private messages: v5 has
+  none, so that menu item is greyed with the reason.
+- Voice: `run_online_desktop_audio` with `voice_epoch`. The mic opens only
+  when you press Mic. Push to talk is F8 while the window is focused; voice
+  activity sends while the mic is on. Sound off deafens; per-person volume
+  (0 to 100%) and "Don't hear" go to the voice engine.
+- Network and audio run on worker threads; the window only reads events.
+
+Live scenario test against a local server (`online_host --setup
+127.0.0.1:40772` from the same snapshot):
+
+```
+CV_TEST_CERT=.../profile/club-voice.der \
+CV_TEST_PASSWORD_FILE=.../profile/server-password.txt \
+CV_TEST_OWNER_FILE=.../profile/owner-password.txt \
+cargo test -p cv-shell-egui live_server -- --ignored
+```
+
+It covers a wrong server password, sign-in to the Lobby, Team A chat in both
+directions with the acknowledgement, a move to Team B with the rooms kept
+apart, a locked room (wrong then right password), mute and deafen, and leave
+and reconnect with the history still there. Building on Linux needs the ALSA
+headers (`libasound2-dev`); libopus builds with CMake.
+
 ## Menus (egui shell)
 
 egui was chosen for the current client (2026-11-29), menus included. The egui
@@ -52,9 +94,8 @@ cv-shell-egui.exe [--demo] [--role member|moderator|manager|owner]   # default r
 ```
 
 The egui shell starts empty: no rooms and nobody in them, with a start
-screen that asks for a server address and a name, and offers **Open demo**
-with a role picker. Connect stays disabled until the v5 client connection
-is in the repository. The demo fills the window with the made-up club;
+screen that connects to a real v5 server or offers **Open demo** with a
+role picker. The demo fills the window with the made-up club;
 **Exit demo** in the server menu returns to the empty start state.
 `--demo` skips the start screen; `tools/measure.ps1` and
 `tools/diag-egui-repaint.ps1` pass it so every run measures the same
