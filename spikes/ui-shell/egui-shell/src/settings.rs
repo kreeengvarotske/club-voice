@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::i18n::Lang;
+
 /// Interface scale steps, as offered in the scale dialog.
 pub const SCALES: [f32; 10] = [0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 pub const MESSAGE_SIZES: std::ops::RangeInclusive<f32> = 11.0..=24.0;
@@ -18,6 +20,8 @@ pub const MIN_WINDOW: [f32; 2] = [640.0, 420.0];
 pub struct Settings {
     pub scale: f32,
     pub message_size: f32,
+    /// Interface language; `None` follows the system language.
+    pub language: Option<Lang>,
     pub output_volume: u8,
     pub voice_activity: bool,
     pub light_theme: bool,
@@ -32,6 +36,7 @@ impl Default for Settings {
         Self {
             scale: 1.0,
             message_size: DEFAULT_MESSAGE_SIZE,
+            language: None,
             output_volume: 100,
             voice_activity: false,
             light_theme: false,
@@ -68,6 +73,7 @@ impl Settings {
             message_size: v["message_size"].as_f64().map_or(d.message_size, |s| {
                 (s as f32).clamp(*MESSAGE_SIZES.start(), *MESSAGE_SIZES.end())
             }),
+            language: v["language"].as_str().and_then(Lang::from_code),
             output_volume: v["output_volume"]
                 .as_u64()
                 .map_or(d.output_volume, |x| x.min(100) as u8),
@@ -92,6 +98,7 @@ impl Settings {
         json!({
             "scale": self.scale,
             "message_size": self.message_size,
+            "language": self.language.map_or("system", Lang::code),
             "output_volume": self.output_volume,
             "voice_activity": self.voice_activity,
             "theme": if self.light_theme { "light" } else { "dark" },
@@ -141,6 +148,7 @@ mod tests {
         let s = Settings {
             scale: 1.5,
             message_size: 18.0,
+            language: Some(Lang::Ru),
             output_volume: 70,
             voice_activity: true,
             light_theme: true,
@@ -150,6 +158,7 @@ mod tests {
         let back = Settings::from_json(&s.to_json());
         assert_eq!(back.scale, 1.5);
         assert_eq!(back.message_size, 18.0);
+        assert_eq!(back.language, Some(Lang::Ru));
         assert_eq!(back.output_volume, 70);
         assert!(back.voice_activity);
         assert!(back.light_theme && !back.chat_pattern);
@@ -160,6 +169,12 @@ mod tests {
             (odd.scale, odd.message_size, odd.output_volume),
             (2.0, 11.0, 100)
         );
+        assert_eq!(odd.language, None);
+        let english = Settings::from_json(&json!({"language": "en"}));
+        assert_eq!(english.language, Some(Lang::En));
+        let system = Settings::from_json(&json!({"language": "system"}));
+        assert_eq!(system.language, None);
+        assert_eq!(Settings::default().to_json()["language"], "system");
         assert_eq!(snap_scale(0.6), 0.67);
         assert_eq!(Settings::from_json(&json!(null)), Settings::default());
     }
