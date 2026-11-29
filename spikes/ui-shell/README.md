@@ -125,6 +125,38 @@ listener flag; the client keeps the mic off) and the Team B member limit
 (the snapshot carries no limits, so the UI learns about them from
 `room_full`).
 
+## Rooms, chat, keys and settings (egui shell)
+
+- Top bar: optional server name plus the address. The start form has a
+  "Server name (optional)" field.
+- Rooms start open. The boxed arrow flips and the list slides open or closed
+  in 0.1 s. Badges that do not fit fold into "+N" with a hover list.
+- Chat is grouped into blocks. Your lines are on the right, others' on the
+  left, and a thin line separates blocks. A block ends when the author
+  changes or more than three minutes pass (`model::chat_breaks`).
+- Temporary rooms: "+ Temporary room" at the end of the tree when the
+  server allows them. It uses v5 `create_temporary` with a name and an
+  optional password. The v5 server enables them only with
+  `CLUB_VOICE_TEMPORARY_ROOMS=1`. It hard-codes the 5 minute idle close
+  (`TEMPORARY_IDLE`) and a limit of 8, allows one per session, and keeps no
+  history. The demo follows the same rules.
+- Invites: "Copy invite to this room" puts
+  `club-voice://HOST:PORT/room/ID` on the clipboard. Pasting it into the
+  address field joins that room after sign-in. "Invite to your room" on a
+  person works in the demo only. v5 has no member-to-member invite request;
+  its only invitation is the `.cvjoin` file (address and certificate).
+- Mouse back/forward buttons move through the chats you visited (room chat
+  and private tabs), like browser tabs.
+- Keys (Settings or Devices): push to talk (F8), mute (F9), volume up and down
+  (Ctrl+Up / Ctrl+Down). Click a key to rebind it: Esc cancels and Backspace
+  clears. Keys work while the window is focused.
+- Settings (top bar): Interface size 67% to 200% in a dialog with a live
+  preview. It applies only on Save. Larger sizes raise the minimum window size
+  and grow the window if needed. Message text size (11 to 24) is separate.
+  Every setting has a short hover hint.
+- Settings are kept in `Club Voice/egui-settings.json` under the user data
+  directory, with no passwords or keys. `CV_NO_SETTINGS=1` turns this off.
+
 ## Building
 
 ```
