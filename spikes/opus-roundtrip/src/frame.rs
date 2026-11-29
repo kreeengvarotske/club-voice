@@ -8,7 +8,7 @@
 
 use std::f64::consts::PI;
 
-use crate::{Config, SpikeError, MAX_OPUS_PACKET, TONES_HZ};
+use crate::{Config, SpikeError, TONES_HZ};
 use opus::Channels;
 
 /// Frame durations this API accepts. 10 and 20 ms are the candidates for the
@@ -57,11 +57,7 @@ impl FrameEncoder {
 
     /// Encode one frame into `out` and return the payload length in bytes.
     /// `pcm` must hold exactly `frame_samples()` samples.
-    pub fn encode(
-        &mut self,
-        pcm: &[i16],
-        out: &mut [u8; MAX_OPUS_PACKET],
-    ) -> Result<usize, SpikeError> {
+    pub fn encode(&mut self, pcm: &[i16], out: &mut [u8]) -> Result<usize, SpikeError> {
         if pcm.len() != self.frame_samples {
             return Err(SpikeError::Invalid(format!(
                 "frame has {} samples, expected {}",

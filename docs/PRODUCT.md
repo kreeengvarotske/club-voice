@@ -8,11 +8,33 @@ The primary product is a lightweight gaming voice client whose main advantage is
 
 The application is a separate product from the released shared-runtime SDK. The SDK's release source, compatibility policy and frozen performance research are unchanged.
 
+Development and functional acceptance prioritize a reachable online server. Reuse that server and client for the LAN deployment path, then qualify the LAN setup and device behavior separately.
+
+## Desktop platforms and release priority
+
+Windows is the primary desktop platform and the first release target. Qualify installation, live voice, device recovery, resource use, and in-game frame times on Windows first. Develop native desktop clients for macOS and Linux in parallel using the same server protocol and core room and voice workflows.
+
+For the initial Linux desktop acceptance, use Ubuntu LTS as the reference distribution and record the desktop session and audio backend tested. Validate installation and two-way speech on that system before claiming Linux support. Qualify macOS and Linux separately with voice, chat, device selection, room switching, mute/deafen, individual participant volume, and reconnect with a Windows client. Test push-to-talk on each supported platform in an actual game or another foreground application and document the supported desktop sessions.
+
+Support Linux for server deployment independently of the Linux desktop client. The server must run without desktop or audio dependencies.
+
 ## Product identity and references
 
-TeamSpeak 3 is a reference for compact, voice-first gaming workflows. Discord is a reference for modern visual hierarchy and familiar channel navigation. These are design inputs, not verified comparative performance claims or a requirement to reproduce either product's entire feature set.
+Build the core TeamSpeak 3 workflow for gaming. The first release centers on saved servers, a lobby and room tree, room passwords, roles, moderation, low-latency voice, and room chat.
 
-Players should quickly see their server, team room, participants, speaking/mute state and connection health. Keep microphone, mute/deafen and disconnect controls consistently accessible. Provide a modern original interface with clear text/channel hierarchy and restrained background activity.
+Use the TeamSpeak 3 workspace as the primary layout reference. Keep the server, lobby, rooms, subrooms, and occupants visible in one expandable tree on the left. The center shows the active room, its status, and its chat. Open participant details and volume controls on demand. Keep microphone, deafen, connection status, and disconnect in a fixed call bar.
+
+Use selected Discord patterns in an original Club Voice interface: a compact dark palette, distinct active and speaking states, readable chat, and concise contextual menus. Evaluate layout choices by how quickly a player can find a room, identify the speaker, adjust one participant, and return attention to the game. Validate click count, readability in a narrow window, and redraw cost while idle or minimized.
+
+The server workflow follows the TeamSpeak 3 model: connect to a server, browse its room hierarchy and participants, then enter an open or password-protected room. The owner assigns privileges to named identities. Authorized roles can create and manage rooms, moderate participants and configure who can enter or speak. Preserve the room configuration and assigned roles across server restarts. Keep essential voice, access and administration controls within this workflow.
+
+The release must cover these server and room workflows:
+
+- Save a server, reconnect, land in its lobby, and see occupants and speaking state in the room tree.
+- Let authorized users create, rename, move and delete rooms and subrooms, set their passwords, and configure capacity.
+- Assign server-wide roles and room-specific permissions to persistent identities. Enforce room entry and speaking independently on the server. A listener can hear permitted users without sending audio to the room.
+- Let authorized moderators move or remove participants, restrict speaking, and revoke access. Apply permission changes to active sessions and preserve persistent grants across a server restart.
+- Keep push-to-talk, voice activation, mute, deafen, and individual output volume available during a call.
 
 Rapid local deployment is the primary differentiator. The first club flow offers a ready-made Lobby / Team A / Team B layout that an administrator can adjust. Advanced community/social features must not delay a usable voice client and local host flow.
 
@@ -90,6 +112,10 @@ Players can use voice rooms and text channels with people on other networks, not
 
 A server operator can run the same server software on a reachable remote machine such as a VPS or dedicated host. Players join by a shareable invitation or address, save servers and switch between local and remote servers. Invitations must carry enough server location information to work without an unspecified global invite-code lookup service.
 
+For the hosted flow, a player enters one hostname, display name and server password. Supply the default port automatically and verify the server's TLS identity using public trust roots. Keep custom certificate import available for private deployments. The hosted server remains authoritative for rooms, identity, permissions and chat.
+
+For shared LANs, evaluate an optional media relay paired to the hosted server by the site operator. It establishes an outbound connection to the hosted service and forwards voice locally between authorized peers while the hosted server routes their remote audio. Players use the same public address and room. Only select the relay after an authenticated local reachability check. Use one playout stream per speaker across route changes, expire local forwarding on loss of authorization and return to the hosted path on local failure. Launch with hosted voice as the working baseline and validate the LAN relay independently.
+
 Ordinary joining players should not need to host a server, edit a router or configure port forwarding. Remote operators still need a reachable host and documented endpoint/certificate/network setup. Do not claim that any home PC becomes internet-reachable automatically.
 
 Internet mode requires authenticated sessions, encrypted control and media transport, server identity verification, bounded unauthenticated work, admission/rate limits and usable connection errors. Validate invitation expiry/revocation and basic operator removal/admission controls. Choose established protocols and libraries during technical planning; do not invent crypto.
@@ -98,7 +124,7 @@ LAN discovery remains local and does not publish a club server to an internet di
 
 ## Acceptance and unresolved details
 
-- First vertical slice: local host plus two real clients exchange text and voice, can mute/PTT, reconnect and shut down cleanly.
+- First vertical slice: two real clients on independent networks join a reachable host, exchange text and voice, can mute/PTT, reconnect and shut down cleanly.
 - Club pilot: a non-developer can host and join from at least two Windows PCs without internet, accounts, toolchains or terminal commands, with clear firewall/discovery guidance.
 - Internet pilot: two clients on independent networks exchange voice and text through a reachable server, reconnect, validate admission/server identity and transport protection, and shut down cleanly. A loopback or LAN-only test does not satisfy this requirement.
 - Noise evaluation: representative club noise and speech samples, acquired with permission, demonstrate understandable speech and acceptable processing cost.

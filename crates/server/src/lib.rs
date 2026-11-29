@@ -1,5 +1,15 @@
 //! Local-room state and a loopback-only control prototype.
 pub mod loopback;
+#[cfg(feature = "online")]
+pub mod online;
+#[cfg(feature = "online")]
+mod online_audit;
+#[cfg(feature = "online")]
+mod online_chat_history;
+#[cfg(feature = "online")]
+mod online_room_storage;
+#[cfg(feature = "online")]
+mod online_rooms;
 
 use club_voice_protocol::{DEFAULT_ROOMS, JoinRequest, ProtocolError};
 use std::collections::BTreeMap;

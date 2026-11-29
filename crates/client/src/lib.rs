@@ -2,6 +2,12 @@
 
 use club_voice_protocol::BoundedQueue;
 
+#[cfg(all(feature = "media-smoke", feature = "audio-device-probe"))]
+pub mod headset;
+
+#[cfg(feature = "online")]
+pub mod online;
+
 /// Developer protocol for the local, two-seat media probes.
 /// Call before starting workers that use the connected socket.
 pub fn join_loopback_voice(socket: &std::net::UdpSocket, name: &str) -> std::io::Result<u64> {

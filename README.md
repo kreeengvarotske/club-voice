@@ -1,5 +1,7 @@
 # Club Voice
 
+[Online voice pilot](docs/ONLINE_PILOT.md) · [LAN pilot](docs/LAN_PILOT.md)
+
 A planned modern, voice-first gaming client with simple LAN hosting for PC clubs.
 
 **Primary outcome:** a club administrator starts a local server and players join from the same LAN without cloud accounts, an internet connection, Docker, a development toolchain or terminal commands.
