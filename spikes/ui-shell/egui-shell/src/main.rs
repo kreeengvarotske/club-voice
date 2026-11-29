@@ -1,42 +1,116 @@
 //! Club Voice main window shell on egui/eframe (immediate mode, glow backend).
+//!
+//! Menus follow the mockups: participant, room, password, server, devices and
+//! plain-language errors. An in-process `MockServer` stands in for the v5
+//! server so permission checks and error codes can be tried without a network.
 
 // No console window for testers; redirected stdout still receives the report.
 #![windows_subsystem = "windows"]
 
-use std::collections::BTreeSet;
+use std::time::Duration;
 
 use cv_ui_model as model;
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
-use model::{LocalState, Options, RowKind, Scenario, Snapshot};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, Vec2};
+use model::{LocalState, MemberId, MockServer, Options, Role, RoomId, RowKind, Scenario};
 
-const BG: Color32 = Color32::from_rgb(0x0E, 0x11, 0x15);
 const BAR: Color32 = Color32::from_rgb(0x0B, 0x0D, 0x10);
 const SIDEBAR: Color32 = Color32::from_rgb(0x13, 0x17, 0x1C);
 const CENTER: Color32 = Color32::from_rgb(0x17, 0x1B, 0x21);
 const RAISED: Color32 = Color32::from_rgb(0x20, 0x25, 0x2D);
-const LINE: Color32 = Color32::from_rgb(0x22, 0x28, 0x31);
+const HOVER: Color32 = Color32::from_rgb(0x2B, 0x31, 0x3A);
+const LINE: Color32 = Color32::from_rgb(0x2A, 0x30, 0x3A);
 const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEB);
 const MUTED: Color32 = Color32::from_rgb(0x9A, 0xA3, 0xAE);
+const DIM: Color32 = Color32::from_rgb(0x6B, 0x73, 0x7E);
 const ACCENT: Color32 = Color32::from_rgb(0xF5, 0xB0, 0x41);
 const ACTIVE_ROW: Color32 = Color32::from_rgb(0x2A, 0x24, 0x18);
 const SPEAKING: Color32 = Color32::from_rgb(0x4F, 0xD1, 0xA5);
 const OFF: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x80);
 const DANGER: Color32 = Color32::from_rgb(0xC6, 0x2F, 0x35);
 
+const MENU_WIDTH: f32 = 280.0;
+const TOAST_TIME: Duration = Duration::from_secs(6);
+const LOBBY: RoomId = 0;
+const SERVER_NAME: &str = "Arena Club";
+const SERVER_ADDR: &str = "192.168.1.20:40772";
+const NOT_IN_BUILD: &str = "Not in this test build yet";
+
+const MICS: [&str; 3] = ["System default", "USB headset microphone", "Webcam microphone"];
+const OUTPUTS: [&str; 3] = ["System default", "USB headset", "Speakers"];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Popover {
+    Member { id: MemberId, anchor: Pos2, moving: bool },
+    Room { id: RoomId, anchor: Pos2 },
+    Server { anchor: Pos2 },
+    Devices { anchor: Pos2 },
+}
+
+struct PasswordPrompt {
+    room: RoomId,
+    text: String,
+    show: bool,
+    listener: bool,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum Confirm {
+    Kick { member: MemberId, name: String },
+    DeleteRoom { room: RoomId, name: String },
+    Disconnect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TalkMode {
+    PushToTalk,
+    VoiceActivity,
+}
+
+struct Toast {
+    title: String,
+    hint: String,
+    error: bool,
+    until: Duration,
+}
+
+/// Work queued while drawing and applied once the frame's widgets are done,
+/// so menus never mutate the snapshot they are iterating.
+enum Action {
+    Join { room: RoomId, password: String, listener: bool },
+    Move { member: MemberId, room: RoomId },
+    Kick(MemberId),
+    DeleteRoom(RoomId),
+    Disconnect,
+    Reconnect,
+    CopyInvite,
+}
+
 struct ShellApp {
     options: Options,
-    snapshot: Snapshot,
+    server: MockServer,
     local: LocalState,
     stats: model::FrameStats,
     draft: String,
-    popover_anchor: Option<egui::Pos2>,
+    popover: Option<Popover>,
+    popover_frame: u64,
+    password: Option<PasswordPrompt>,
+    confirm: Option<Confirm>,
+    toasts: Vec<Toast>,
+    pending: Vec<Action>,
+    connected: bool,
+    listener: bool,
+    talk_mode: TalkMode,
+    mic_device: usize,
+    out_device: usize,
+    frame_no: u64,
     last_tick: u64,
     debug_repaint: bool,
 }
 
 impl ShellApp {
     fn new(options: Options) -> Self {
-        let snapshot = model::demo_snapshot();
+        let server = MockServer::demo(options.role);
         let mut local = LocalState::default();
         for line in model::demo_chat() {
             local.push_chat(line);
@@ -44,28 +118,177 @@ impl ShellApp {
         Self {
             stats: model::FrameStats::new("egui", options.scenario),
             options,
-            snapshot,
+            server,
             local,
             draft: String::new(),
-            popover_anchor: None,
+            popover: None,
+            popover_frame: 0,
+            password: None,
+            confirm: None,
+            toasts: Vec::new(),
+            pending: Vec::new(),
+            connected: true,
+            listener: false,
+            talk_mode: TalkMode::PushToTalk,
+            mic_device: 0,
+            out_device: 0,
+            frame_no: 0,
             last_tick: u64::MAX,
             debug_repaint: std::env::var_os("CV_DEBUG_REPAINT").is_some(),
         }
     }
 
+    fn snap(&self) -> &model::Snapshot {
+        &self.server.snapshot
+    }
+
+    fn my_name(&self) -> String {
+        model::member_name(self.snap(), self.snap().member_id).map_or("You".into(), |(n, _)| n.to_owned())
+    }
+
+    fn open(&mut self, p: Popover) {
+        // A second click on the same thing closes it, like a toggle.
+        let same = match (self.popover, p) {
+            (Some(Popover::Member { id: a, .. }), Popover::Member { id: b, .. }) => a == b,
+            (Some(Popover::Room { id: a, .. }), Popover::Room { id: b, .. }) => a == b,
+            (Some(Popover::Server { .. }), Popover::Server { .. }) => true,
+            (Some(Popover::Devices { .. }), Popover::Devices { .. }) => true,
+            _ => false,
+        };
+        self.close_popover();
+        if !same {
+            if let Popover::Member { id, .. } = p {
+                self.local.selected = Some(id);
+            }
+            self.popover = Some(p);
+            self.popover_frame = self.frame_no;
+        }
+    }
+
+    fn close_popover(&mut self) {
+        self.popover = None;
+        self.local.selected = None;
+    }
+
+    fn toast(&mut self, title: impl Into<String>, hint: impl Into<String>, error: bool) {
+        let until = self.stats.elapsed() + TOAST_TIME;
+        self.toasts.push(Toast { title: title.into(), hint: hint.into(), error, until });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    fn error_toast(&mut self, code: &str) {
+        let (t, h) = model::error_text(code);
+        self.toast(t, h, true);
+    }
+
+    fn begin_join(&mut self, room: RoomId, listener: bool) {
+        self.close_popover();
+        let locked = self.snap().rooms.iter().any(|r| r.id == room && r.locked);
+        if locked {
+            self.password = Some(PasswordPrompt { room, text: String::new(), show: false, listener, error: None });
+        } else {
+            self.pending.push(Action::Join { room, password: String::new(), listener });
+        }
+    }
+
+    fn apply(&mut self) {
+        for action in std::mem::take(&mut self.pending) {
+            let before = self.server.snapshot.clone();
+            let result = match action {
+                Action::Join { room, password, listener } => {
+                    let r = self.server.join(room, &password);
+                    match r {
+                        Ok(()) => {
+                            self.password = None;
+                            self.listener = listener;
+                            if listener {
+                                self.local.mic_on = false;
+                            }
+                            let name = model::room_name(self.snap(), room).to_owned();
+                            let how = if listener { " as listener" } else { "" };
+                            let hint = if listener { "Your mic stays off here." } else { "" };
+                            self.toast(format!("Joined {name}{how}."), hint, false);
+                        }
+                        Err("wrong_password") if self.password.is_some() => {
+                            let (t, h) = model::error_text("wrong_password");
+                            if let Some(p) = &mut self.password {
+                                p.error = Some(format!("{t} {h}"));
+                                p.text.clear();
+                            }
+                        }
+                        Err(code) => {
+                            self.password = None;
+                            self.error_toast(code);
+                        }
+                    }
+                    Ok(())
+                }
+                Action::Move { member, room } => {
+                    let name = model::member_name(self.snap(), member).map(|(n, _)| n.to_owned()).unwrap_or_default();
+                    self.server.move_member(member, room).map(|()| {
+                        let to = model::room_name(&self.server.snapshot, room).to_owned();
+                        self.toast(format!("Moved {name} to {to}."), "", false);
+                    })
+                }
+                Action::Kick(member) => {
+                    let name = model::member_name(self.snap(), member).map(|(n, _)| n.to_owned()).unwrap_or_default();
+                    self.server.kick(member).map(|()| self.toast(format!("{name} was disconnected."), "", false))
+                }
+                Action::DeleteRoom(room) => {
+                    let name = model::room_name(self.snap(), room).to_owned();
+                    self.server.delete_room(room).map(|()| self.toast(format!("Deleted {name}."), "", false))
+                }
+                Action::Disconnect => {
+                    self.connected = false;
+                    self.local.speaking.clear();
+                    Ok(())
+                }
+                Action::Reconnect => {
+                    self.connected = true;
+                    self.toast(format!("Connected to {SERVER_NAME}."), "", false);
+                    Ok(())
+                }
+                Action::CopyInvite => {
+                    // Clipboard output is applied by eframe at the end of the frame.
+                    self.toast("Invite copied.", "Send it to a friend on the same network.", false);
+                    Ok(())
+                }
+            };
+            if let Err(code) = result {
+                self.error_toast(code);
+            }
+            let next = self.server.snapshot.clone();
+            self.local.on_snapshot(Some(&before), &next);
+            if before.current_room != next.current_room {
+                self.listener = self.listener && next.current_room != LOBBY;
+            }
+            if self.popover.is_some_and(|p| matches!(p, Popover::Member { id, .. } if model::member_name(&next, id).is_none())) {
+                self.close_popover();
+            }
+        }
+    }
+
+    // ---- main window --------------------------------------------------
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new("Club Voice").strong().color(ACCENT));
             ui.add_space(8.0);
-            let _ = ui.button(
-                RichText::new("Arena Club   LAN · 192.168.1.20:40772").color(TEXT),
-            );
-            let _ = ui.button("Saved servers");
+            let label = RichText::new(format!("{SERVER_NAME}   LAN · {SERVER_ADDR}")).color(TEXT);
+            let resp = ui.button(label).on_hover_text("Server: invite, saved servers, disconnect");
+            if resp.clicked() {
+                self.open(Popover::Server { anchor: resp.rect.left_bottom() + Vec2::new(0.0, 4.0) });
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let _ = ui.button("Settings");
-                ui.label(RichText::new("Connected").color(SPEAKING));
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.0, SPEAKING);
+                let _ = ui.add_enabled(false, egui::Button::new("Settings")).on_disabled_hover_text(NOT_IN_BUILD);
+                let (text, color) = if self.connected { ("Connected", SPEAKING) } else { ("Disconnected", OFF) };
+                ui.label(RichText::new(text).color(color));
+                dot(ui, color);
+                ui.add_space(12.0);
+                ui.label(RichText::new(format!("Test role: {}", role_name(self.snap().role))).small().color(DIM))
+                    .on_hover_text("Start with --role member|moderator|manager|owner to try other menus");
             });
         });
     }
@@ -73,25 +296,19 @@ impl ShellApp {
     fn tree(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("ARENA CLUB").small().strong().color(MUTED));
         ui.add_space(4.0);
-        let rows = model::tree_rows(&self.snapshot, &self.local.collapsed);
-        let viewer = self.snapshot.role;
+        let rows = model::tree_rows(self.snap(), &self.local.collapsed);
         let mut toggle = None;
-        let mut select = None;
+        let mut open = None;
+        let mut join = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for row in &rows {
                 ui.horizontal(|ui| {
+                    ui.set_min_height(26.0);
                     ui.add_space(row.depth as f32 * 16.0);
                     match &row.kind {
                         RowKind::Room { id, locked, entry_restricted, voice_restricted, member_count, collapsed, current } => {
-                            // Default egui fonts lack arrow glyphs; paint the chevron.
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(14.0, 26.0), egui::Sense::click());
-                            let c = rect.center();
-                            let pts = if *collapsed {
-                                vec![c + Vec2::new(-3.0, -5.0), c + Vec2::new(4.0, 0.0), c + Vec2::new(-3.0, 5.0)]
-                            } else {
-                                vec![c + Vec2::new(-5.0, -3.0), c + Vec2::new(5.0, -3.0), c + Vec2::new(0.0, 4.0)]
-                            };
-                            ui.painter().add(egui::Shape::convex_polygon(pts, MUTED, Stroke::NONE));
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(14.0, 26.0), Sense::click());
+                            chevron(ui, rect.center(), *collapsed);
                             if resp.on_hover_text(if *collapsed { "Expand" } else { "Collapse" }).clicked() {
                                 toggle = Some(*id);
                             }
@@ -100,39 +317,53 @@ impl ShellApp {
                                 text = text.strong();
                             }
                             let fill = if *current { ACTIVE_ROW } else { Color32::TRANSPARENT };
-                            if ui.add(egui::Button::new(text).fill(fill).frame(*current)).clicked() {
-                                toggle = Some(*id);
+                            let resp = ui
+                                .add(egui::Button::new(text).fill(fill).frame(*current))
+                                .on_hover_text("Double-click to join. Right-click for options.");
+                            if resp.double_clicked() {
+                                join = Some(*id);
+                            } else if resp.secondary_clicked() {
+                                let at = resp.interact_pointer_pos().unwrap_or(resp.rect.right_top());
+                                open = Some(Popover::Room { id: *id, anchor: at });
                             }
                             if *locked {
-                                ui.label(RichText::new("Password").small().color(ACCENT)).on_hover_text("Password required");
+                                pill(ui, "Password", ACCENT).on_hover_text("Asks for a password to join");
                             }
                             if *entry_restricted {
-                                ui.label(RichText::new("Managers").small().color(MUTED));
+                                pill(ui, "Managers", MUTED).on_hover_text("Only room managers can enter");
                             } else if *voice_restricted {
-                                ui.label(RichText::new("Listen only").small().color(MUTED));
+                                pill(ui, "Listen only", MUTED).on_hover_text("Only room managers can talk here");
                             }
-                            ui.label(RichText::new(member_count.to_string()).small().color(MUTED));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let more = ui
+                                    .add(egui::Button::new(RichText::new("...").color(MUTED)).frame(false))
+                                    .on_hover_text("Room options");
+                                if more.clicked() {
+                                    open = Some(Popover::Room { id: *id, anchor: more.rect.right_bottom() });
+                                }
+                                ui.label(RichText::new(member_count.to_string()).small().color(MUTED));
+                            });
                         }
                         RowKind::Member { id, role, is_self, .. } => {
                             let speaking = self.local.speaking.contains(id);
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
-                            ui.painter().circle_filled(rect.center(), 9.0, RAISED);
-                            if speaking {
-                                ui.painter().circle_stroke(rect.center(), 10.0, Stroke::new(2.0, SPEAKING));
-                            }
-                            let initial: String = row.label.chars().take(1).collect();
-                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(11.0), TEXT);
+                            avatar(ui, &row.label, speaking, 20.0);
                             let mut name = RichText::new(&row.label).color(if speaking { Color32::WHITE } else { TEXT });
                             if speaking {
                                 name = name.strong();
                             }
                             let selected = self.local.selected == Some(*id);
-                            let resp = ui.add(egui::Button::new(name).frame(selected).fill(RAISED));
-                            if resp.clicked() && !*is_self {
-                                select = Some((*id, resp.rect.right_top()));
+                            let mut button = egui::Button::new(name).frame(selected);
+                            if selected {
+                                button = button.fill(HOVER);
+                            }
+                            let resp = ui.add(button);
+                            if !*is_self && (resp.clicked() || resp.secondary_clicked()) {
+                                open = Some(Popover::Member { id: *id, anchor: resp.rect.right_top() + Vec2::new(8.0, 0.0), moving: false });
                             }
                             if *is_self {
                                 ui.label(RichText::new("you").small().color(MUTED));
+                            } else {
+                                let _ = resp.on_hover_text("Click for volume and options");
                             }
                             if let Some(badge) = role.badge() {
                                 ui.label(RichText::new(badge).small().color(MUTED));
@@ -144,7 +375,6 @@ impl ShellApp {
                             if self.local.locally_muted.contains(id) {
                                 ui.label(RichText::new("muted for you").small().color(OFF));
                             }
-                            let _ = viewer;
                         }
                     }
                 });
@@ -153,29 +383,40 @@ impl ShellApp {
         if let Some(id) = toggle {
             self.local.toggle_collapsed(id);
         }
-        if let Some((id, pos)) = select {
-            if self.local.selected == Some(id) {
-                self.local.selected = None;
-                self.popover_anchor = None;
-            } else {
-                self.local.selected = Some(id);
-                self.popover_anchor = Some(pos);
+        if let Some(p) = open {
+            self.open(p);
+        }
+        if let Some(room) = join {
+            let blocked = self.snap().rooms.iter().find(|r| r.id == room).and_then(|r| model::join_blocker(self.snap(), r, None));
+            match blocked {
+                Some(reason) if room != self.snap().current_room => self.toast(reason, "", true),
+                Some(_) => {}
+                None => self.begin_join(room, false),
             }
         }
     }
 
     fn center(&mut self, ui: &mut egui::Ui) {
-        let room = self
-            .snapshot
-            .rooms
-            .iter()
-            .find(|r| r.id == self.snapshot.current_room)
-            .cloned();
+        if !self.connected {
+            ui.add_space(ui.available_height() / 3.0);
+            ui.vertical_centered(|ui| {
+                ui.heading(format!("Disconnected from {SERVER_NAME}"));
+                ui.label(RichText::new("You left the server. Nobody can hear you.").color(MUTED));
+                ui.add_space(12.0);
+                if primary(ui, "Reconnect").clicked() {
+                    self.pending.push(Action::Reconnect);
+                }
+            });
+            return;
+        }
+        let room = self.snap().rooms.iter().find(|r| r.id == self.snap().current_room).cloned();
         ui.horizontal(|ui| {
-            ui.heading(model::room_name(&self.snapshot, self.snapshot.current_room));
+            ui.heading(model::room_name(self.snap(), self.snap().current_room));
             if let Some(room) = &room {
-                ui.label(RichText::new(format!("{} people", room.members.len())).color(MUTED));
-                if model::can_talk(room, self.snapshot.role) {
+                ui.label(RichText::new(people(room.members.len())).color(MUTED));
+                if self.listener {
+                    ui.label(RichText::new("Listening").color(MUTED));
+                } else if model::can_talk(room, self.snap().role) {
                     ui.label(RichText::new("You can talk").color(SPEAKING));
                 } else {
                     ui.label(RichText::new("Listen only").color(MUTED));
@@ -190,6 +431,9 @@ impl ShellApp {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                if self.local.chat.is_empty() {
+                    ui.label(RichText::new("No messages in this room yet.").color(MUTED));
+                }
                 for line in &self.local.chat {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&line.author).strong().color(TEXT));
@@ -205,73 +449,570 @@ impl ShellApp {
         );
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.draft.trim().is_empty() {
             let text = std::mem::take(&mut self.draft);
-            self.local.push_chat(model::ChatLine { author: "Alex".into(), time: "now".into(), text });
+            self.local.push_chat(model::ChatLine { author: self.my_name(), time: "now".into(), text });
             resp.request_focus();
         }
     }
 
     fn call_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("Alex").strong());
-            ui.label(RichText::new("Voice connected").small().color(MUTED));
-            ui.add_space(24.0);
-            let mic = if self.local.mic_on { "Mic on" } else { "Mic off" };
-            if ui.add(egui::Button::new(mic).min_size(Vec2::new(80.0, 36.0))).clicked() {
-                self.local.mic_on = !self.local.mic_on;
-            }
-            let sound = if self.local.sound_on { "Sound on" } else { "Sound off" };
-            if ui.add(egui::Button::new(sound).min_size(Vec2::new(80.0, 36.0))).clicked() {
-                self.local.sound_on = !self.local.sound_on;
-            }
-            let ptt = if self.local.ptt_down { "PTT · talking" } else { "PTT · Mouse 4" };
-            ui.label(RichText::new(ptt).color(ACCENT));
-            let _ = ui.add(egui::Button::new("Devices").min_size(Vec2::new(80.0, 36.0)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let _ = ui.add(
-                    egui::Button::new(RichText::new("Leave room").color(Color32::WHITE).strong())
+        ui.add_enabled_ui(self.connected, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new(self.my_name()).strong());
+                let status = match (self.connected, self.listener) {
+                    (false, _) => "Not connected",
+                    (true, true) => "Listening",
+                    (true, false) => "Voice connected",
+                };
+                ui.label(RichText::new(status).small().color(MUTED));
+                ui.add_space(24.0);
+                let mic = if self.local.mic_on { "Mic on" } else { "Mic off" };
+                let mic_color = if self.local.mic_on { TEXT } else { OFF };
+                if ui.add(egui::Button::new(RichText::new(mic).color(mic_color)).min_size(Vec2::new(80.0, 36.0))).clicked() {
+                    self.local.mic_on = !self.local.mic_on;
+                }
+                let sound = if self.local.sound_on { "Sound on" } else { "Sound off" };
+                let sound_color = if self.local.sound_on { TEXT } else { OFF };
+                if ui.add(egui::Button::new(RichText::new(sound).color(sound_color)).min_size(Vec2::new(80.0, 36.0))).clicked() {
+                    self.local.sound_on = !self.local.sound_on;
+                }
+                let mode = match self.talk_mode {
+                    TalkMode::PushToTalk if self.local.ptt_down => "Push to talk · talking".to_string(),
+                    TalkMode::PushToTalk => "Push to talk · Mouse 4".to_string(),
+                    TalkMode::VoiceActivity => "Voice activity".to_string(),
+                };
+                ui.label(RichText::new(mode).color(ACCENT));
+                let dev = ui.add(egui::Button::new("Devices").min_size(Vec2::new(80.0, 36.0)));
+                if dev.clicked() {
+                    self.open(Popover::Devices { anchor: dev.rect.left_top() - Vec2::new(0.0, 6.0) });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let in_lobby = self.snap().current_room == LOBBY;
+                    let leave = egui::Button::new(RichText::new("Leave room").color(Color32::WHITE).strong())
                         .fill(DANGER)
-                        .min_size(Vec2::new(110.0, 36.0)),
-                );
+                        .min_size(Vec2::new(110.0, 36.0));
+                    let resp = ui.add_enabled(!in_lobby, leave).on_disabled_hover_text("You are in the Lobby");
+                    if resp.on_hover_text("Go back to the Lobby").clicked() {
+                        self.pending.push(Action::Join { room: LOBBY, password: String::new(), listener: false });
+                    }
+                });
             });
         });
     }
 
-    fn popover(&mut self, ctx: &egui::Context) {
-        let (Some(id), Some(anchor)) = (self.local.selected, self.popover_anchor) else {
-            return;
+    // ---- popovers -----------------------------------------------------
+
+    fn popovers(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.popover else { return };
+        let (anchor, pivot) = match p {
+            Popover::Member { anchor, .. } | Popover::Room { anchor, .. } | Popover::Server { anchor } => (anchor, Align2::LEFT_TOP),
+            Popover::Devices { anchor } => (anchor, Align2::LEFT_BOTTOM),
         };
-        let Some((name, role)) = model::member_name(&self.snapshot, id).map(|(n, r)| (n.to_owned(), r)) else {
-            return;
-        };
-        let viewer = self.snapshot.role;
-        egui::Area::new(egui::Id::unique("member-popover"))
-            .fixed_pos(anchor + Vec2::new(8.0, 0.0))
+        // A combo box list is its own popup. If one was open when this frame
+        // began, the click belongs to it and must not close the menu.
+        let list_was_open = egui::Popup::is_any_open(ctx);
+        let resp = egui::Area::new(egui::Id::unique("cv-popover"))
             .order(egui::Order::Foreground)
+            .fixed_pos(anchor)
+            .pivot(pivot)
+            .constrain(true)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).fill(RAISED).show(ui, |ui| {
-                    ui.set_width(240.0);
-                    ui.label(RichText::new(&name).strong());
-                    let mut vol = self.local.volume_of(id) as u32;
-                    ui.label(RichText::new("Volume for you").color(MUTED));
-                    if ui.add(egui::Slider::new(&mut vol, 0..=200).suffix("%")).changed() {
-                        self.local.set_volume(id, vol as u8);
+                popup_frame().show(ui, |ui| {
+                    ui.set_width(MENU_WIDTH);
+                    match p {
+                        Popover::Member { id, moving, .. } => self.member_menu(ui, id, moving),
+                        Popover::Room { id, .. } => self.room_menu(ui, id),
+                        Popover::Server { .. } => self.server_menu(ui),
+                        Popover::Devices { .. } => self.devices_menu(ui),
                     }
-                    let mut muted = self.local.locally_muted.contains(&id);
-                    if ui.checkbox(&mut muted, "Mute for me").changed() {
-                        if muted {
-                            self.local.locally_muted.insert(id);
-                        } else {
-                            self.local.locally_muted.remove(&id);
-                        }
+                });
+            })
+            .response;
+        // The click that opened the menu lands outside it in the same frame.
+        let fresh = self.popover_frame == self.frame_no;
+        if !fresh && !list_was_open && resp.clicked_elsewhere() {
+            self.close_popover();
+        }
+    }
+
+    fn member_menu(&mut self, ui: &mut egui::Ui, id: MemberId, moving: bool) {
+        let Some((name, role)) = model::member_name(self.snap(), id).map(|(n, r)| (n.to_owned(), r)) else {
+            self.close_popover();
+            return;
+        };
+        ui.horizontal(|ui| {
+            avatar(ui, &name, self.local.speaking.contains(&id), 32.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&name).strong().size(15.0));
+                let room = self.snap().rooms.iter().find(|r| r.members.iter().any(|m| m.id == id)).map(|r| r.name.clone());
+                let mut sub = role_name(role).to_string();
+                if let Some(room) = room {
+                    sub = format!("{sub} · in {room}");
+                }
+                ui.label(RichText::new(sub).small().color(MUTED));
+            });
+        });
+        section(ui, "Only for you");
+        let mut vol = self.local.volume_of(id) as u32;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Volume").color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("{vol}%")).color(if vol == 100 { MUTED } else { ACCENT }));
+            });
+        });
+        ui.spacing_mut().slider_width = MENU_WIDTH - 8.0;
+        if ui.add(egui::Slider::new(&mut vol, 0..=200).show_value(false)).changed() {
+            self.local.set_volume(id, vol as u8);
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Changes how loud {name} is for you only.")).small().color(DIM));
+        });
+        if menu_item(ui, "Reset to 100%", None, (vol == 100).then_some("Already at 100%"), false) {
+            self.local.set_volume(id, 100);
+        }
+        let mut muted = self.local.locally_muted.contains(&id);
+        if toggle_row(ui, &format!("Don't hear {name}"), "They are not told and can still hear you.", &mut muted) {
+            if muted {
+                self.local.locally_muted.insert(id);
+            } else {
+                self.local.locally_muted.remove(&id);
+            }
+        }
+
+        let viewer = self.snap().role;
+        if !viewer.moderates() {
+            return;
+        }
+        section(ui, "Moderation");
+        let blocked = (!model::can_moderate(viewer, role)).then_some(match role {
+            Role::Owner => "Nobody can move or disconnect the owner",
+            _ => "Moderators can act only on members and room managers",
+        });
+        let label = if moving { "Move to room (choose below)" } else { "Move to room..." };
+        if menu_item(ui, label, Some("Pick the room to put them in"), blocked, false) {
+            self.popover = Some(match self.popover {
+                Some(Popover::Member { id, anchor, moving }) => Popover::Member { id, anchor, moving: !moving },
+                other => other.unwrap_or(Popover::Member { id, anchor: Pos2::ZERO, moving: true }),
+            });
+        }
+        if moving && blocked.is_none() {
+            let rows: Vec<(RoomId, String, Option<&'static str>)> = self
+                .snap()
+                .rooms
+                .iter()
+                .map(|r| {
+                    let reason = if r.members.iter().any(|m| m.id == id) {
+                        Some("Already there")
+                    } else if !model::can_enter(r, role) {
+                        Some("Only room managers can enter")
+                    } else {
+                        None
+                    };
+                    (r.id, r.name.clone(), reason)
+                })
+                .collect();
+            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                for (room, rname, reason) in rows {
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.vertical(|ui| {
+                            if menu_item(ui, &rname, None, reason, false) {
+                                self.pending.push(Action::Move { member: id, room });
+                                self.close_popover();
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        if menu_item(ui, "Disconnect from server...", Some("Asks first. They can reconnect."), blocked, true) {
+            self.confirm = Some(Confirm::Kick { member: id, name });
+            self.close_popover();
+        }
+    }
+
+    fn room_menu(&mut self, ui: &mut egui::Ui, id: RoomId) {
+        let Some(room) = self.snap().rooms.iter().find(|r| r.id == id).cloned() else {
+            self.close_popover();
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&room.name).strong().size(15.0));
+            if room.locked {
+                pill(ui, "Password", ACCENT);
+            }
+            if room.access.manager_entry {
+                pill(ui, "Managers", MUTED);
+            } else if room.access.manager_voice {
+                pill(ui, "Listen only", MUTED);
+            }
+        });
+        ui.label(RichText::new(people(room.members.len())).small().color(MUTED));
+        ui.add_space(4.0);
+        let blocker = model::join_blocker(self.snap(), &room, None);
+        let join_label = if room.locked { "Join..." } else { "Join" };
+        let join_hint = if room.locked { "Asks for the room password" } else { "Talk and listen here" };
+        if menu_item(ui, join_label, Some(join_hint), blocker, false) {
+            self.begin_join(id, false);
+        }
+        if menu_item(ui, "Join as listener", Some("Your mic stays off in this room"), blocker, false) {
+            self.begin_join(id, true);
+        }
+
+        let viewer = self.snap().role;
+        if !viewer.manages_rooms() {
+            return;
+        }
+        section(ui, "Manage room");
+        let _ = menu_item(ui, "Create subroom...", None, Some(NOT_IN_BUILD), false);
+        let _ = menu_item(ui, "Rename and access...", None, Some(NOT_IN_BUILD), false);
+        let _ = menu_item(ui, "Change password...", None, Some(NOT_IN_BUILD), false);
+        let delete_blocked = if viewer != Role::Owner {
+            Some("Only the owner can delete rooms")
+        } else if id == LOBBY {
+            Some("The Lobby cannot be deleted")
+        } else if self.snap().rooms.iter().any(|r| r.parent == Some(id)) {
+            Some("Delete its subrooms first")
+        } else if !room.members.is_empty() {
+            Some("Move everyone out first")
+        } else {
+            None
+        };
+        if menu_item(ui, "Delete room...", Some("Asks first. Cannot be undone."), delete_blocked, true) {
+            self.confirm = Some(Confirm::DeleteRoom { room: id, name: room.name.clone() });
+            self.close_popover();
+        }
+    }
+
+    fn server_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(SERVER_NAME).strong().size(15.0));
+        ui.label(RichText::new(format!("LAN · {SERVER_ADDR}")).small().color(MUTED));
+        ui.add_space(4.0);
+        if menu_item(ui, "Copy invite", Some("Server address for friends on this network"), None, false) {
+            ui.ctx().copy_text(format!("club-voice://{SERVER_ADDR}"));
+            self.pending.push(Action::CopyInvite);
+            self.close_popover();
+        }
+        section(ui, "Saved servers");
+        let _ = menu_item(ui, &format!("{SERVER_NAME} (connected)"), Some(SERVER_ADDR), Some("You are connected to it"), false);
+        let _ = menu_item(ui, "Home LAN", Some("192.168.0.10:40772"), Some(NOT_IN_BUILD), false);
+        let _ = menu_item(ui, "Add server...", None, Some(NOT_IN_BUILD), false);
+        ui.add_space(4.0);
+        ui.separator();
+        if self.connected {
+            if menu_item(ui, "Disconnect", Some("Asks first. You leave voice and chat."), None, true) {
+                self.confirm = Some(Confirm::Disconnect);
+                self.close_popover();
+            }
+        } else if menu_item(ui, "Reconnect", None, None, false) {
+            self.pending.push(Action::Reconnect);
+            self.close_popover();
+        }
+    }
+
+    fn devices_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Voice devices").strong().size(15.0));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Microphone").color(MUTED));
+        combo(ui, "cv-mic", &MICS, &mut self.mic_device);
+        level_meter(ui, 0.35);
+        ui.add_enabled(false, egui::Button::new("Test microphone")).on_disabled_hover_text("Audio is not in this test build");
+        ui.add_space(6.0);
+        ui.label(RichText::new("Output").color(MUTED));
+        combo(ui, "cv-out", &OUTPUTS, &mut self.out_device);
+        ui.add_enabled(false, egui::Button::new("Play test sound")).on_disabled_hover_text("Audio is not in this test build");
+        section(ui, "How you talk");
+        ui.radio_value(&mut self.talk_mode, TalkMode::PushToTalk, "Push to talk");
+        ui.label(RichText::new("Hold the talk key. Others hear you only while it is held.").small().color(DIM));
+        ui.horizontal(|ui| {
+            ui.add_space(22.0);
+            ui.label("Talk key");
+            ui.add_enabled(self.talk_mode == TalkMode::PushToTalk, egui::Button::new("Mouse 4"))
+                .on_hover_text("Changing the key is not in this test build");
+        });
+        ui.radio_value(&mut self.talk_mode, TalkMode::VoiceActivity, "Voice activity");
+        ui.label(RichText::new("Your mic opens when you speak.").small().color(DIM));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Device choices are shown only; audio comes in a later build.").small().color(DIM));
+    }
+
+    // ---- dialogs and toasts -------------------------------------------
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(mut p) = self.password.take() {
+            let room_name = model::room_name(self.snap(), p.room).to_owned();
+            let mut submit = false;
+            let mut cancel = false;
+            let modal = egui::Modal::new(egui::Id::unique("cv-password")).frame(popup_frame()).show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Join {room_name}")).strong().size(16.0));
+                ui.label(RichText::new("This room asks for a password.").color(MUTED));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let edit = egui::TextEdit::singleline(&mut p.text)
+                        .password(!p.show)
+                        .hint_text("Room password")
+                        .desired_width(250.0);
+                    let r = ui.add(edit);
+                    if r.changed() {
+                        p.error = None;
                     }
-                    if model::can_moderate(viewer, role) {
-                        ui.separator();
-                        let _ = ui.button("Move to room…");
-                        let _ = ui.button(RichText::new("Disconnect from server").color(OFF));
+                    if !r.has_focus() && !r.lost_focus() && p.text.is_empty() {
+                        r.request_focus();
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if ui.button(if p.show { "Hide" } else { "Show" }).clicked() {
+                        p.show = !p.show;
+                    }
+                });
+                if let Some(err) = &p.error {
+                    ui.label(RichText::new(err).color(OFF));
+                }
+                ui.label(RichText::new(format!("Test build password: {}", model::DEMO_ROOM_PASSWORD)).small().color(DIM));
+                if p.listener {
+                    ui.label(RichText::new("You join as listener. Your mic stays off.").small().color(MUTED));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if primary(ui, "Join").clicked() {
+                        submit = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
                     }
                 });
             });
+            if modal.should_close() || cancel {
+                return;
+            }
+            if submit && !p.text.is_empty() {
+                self.pending.push(Action::Join { room: p.room, password: p.text.clone(), listener: p.listener });
+            }
+            self.password = Some(p);
+        }
+
+        if let Some(c) = self.confirm.clone() {
+            let (title, body, button) = match &c {
+                Confirm::Kick { name, .. } => (
+                    format!("Disconnect {name}?"),
+                    "They leave the server now and can reconnect right away. This build has no bans.".to_string(),
+                    "Disconnect",
+                ),
+                Confirm::DeleteRoom { name, .. } => {
+                    (format!("Delete {name}?"), "The room and its chat are removed for everyone. This cannot be undone.".to_string(), "Delete room")
+                }
+                Confirm::Disconnect => (
+                    format!("Disconnect from {SERVER_NAME}?"),
+                    "You leave voice and chat. You can reconnect from the same menu.".to_string(),
+                    "Disconnect",
+                ),
+            };
+            let mut yes = false;
+            let mut no = false;
+            let modal = egui::Modal::new(egui::Id::unique("cv-confirm")).frame(popup_frame()).show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(title).strong().size(16.0));
+                ui.add_space(4.0);
+                ui.label(RichText::new(body).color(MUTED));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        no = true;
+                    }
+                    let b = egui::Button::new(RichText::new(button).color(Color32::WHITE).strong()).fill(DANGER);
+                    if ui.add(b).clicked() {
+                        yes = true;
+                    }
+                });
+            });
+            if yes {
+                self.pending.push(match c {
+                    Confirm::Kick { member, .. } => Action::Kick(member),
+                    Confirm::DeleteRoom { room, .. } => Action::DeleteRoom(room),
+                    Confirm::Disconnect => Action::Disconnect,
+                });
+            }
+            if yes || no || modal.should_close() {
+                self.confirm = None;
+            }
+        }
     }
+
+    fn toasts(&mut self, ctx: &egui::Context) {
+        let now = self.stats.elapsed();
+        self.toasts.retain(|t| t.until > now);
+        let Some(next) = self.toasts.iter().map(|t| t.until).min() else { return };
+        // Wake once when the next toast expires; no repaint while none is shown.
+        ctx.request_repaint_after(next - now);
+        let mut dismiss = None;
+        egui::Area::new(egui::Id::unique("cv-toasts"))
+            .order(egui::Order::Tooltip)
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -80.0))
+            .show(ctx, |ui| {
+                for (i, t) in self.toasts.iter().enumerate() {
+                    let stroke = if t.error { OFF } else { LINE };
+                    popup_frame().stroke(Stroke::new(1.0, stroke)).show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&t.title).strong().color(if t.error { OFF } else { TEXT }));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                if ui.add(egui::Button::new(RichText::new("Close").small().color(MUTED)).frame(false)).clicked() {
+                                    dismiss = Some(i);
+                                }
+                            });
+                        });
+                        if !t.hint.is_empty() {
+                            ui.label(RichText::new(&t.hint).color(MUTED));
+                        }
+                    });
+                    ui.add_space(6.0);
+                }
+            });
+        if let Some(i) = dismiss {
+            self.toasts.remove(i);
+        }
+    }
+}
+
+// ---- small widgets ------------------------------------------------------
+
+fn people(n: usize) -> String {
+    match n {
+        0 => "Nobody here".to_string(),
+        1 => "1 person".to_string(),
+        n => format!("{n} people"),
+    }
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Member => "Member",
+        Role::RoomManager => "Room manager",
+        Role::Moderator => "Moderator",
+        Role::RoomManagerModerator => "Room manager and moderator",
+        Role::Owner => "Owner",
+    }
+}
+
+fn popup_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(RAISED)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(12))
+        .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) })
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(6.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, LINE));
+    ui.add_space(4.0);
+    ui.label(RichText::new(title.to_uppercase()).small().strong().color(DIM));
+}
+
+/// A full-width menu row: label, optional caption, and when `blocked` is set
+/// the row is greyed and shows why instead of the caption.
+fn menu_item(ui: &mut egui::Ui, label: &str, caption: Option<&str>, blocked: Option<&str>, danger: bool) -> bool {
+    let enabled = blocked.is_none();
+    let w = ui.available_width();
+    let color = if !enabled { DIM } else if danger { OFF } else { TEXT };
+    let label_g = ui.painter().layout(label.to_owned(), FontId::proportional(14.0), color, w - 20.0);
+    let sub = blocked.or(caption);
+    let sub_color = if enabled { MUTED } else { DIM };
+    let sub_g = sub.map(|s| ui.painter().layout(s.to_owned(), FontId::proportional(12.0), sub_color, w - 20.0));
+    let h = 12.0 + label_g.size().y + sub_g.as_ref().map_or(0.0, |g| g.size().y + 2.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), HOVER);
+    }
+    let mut pos = rect.min + Vec2::new(10.0, 6.0);
+    let lh = label_g.size().y;
+    ui.painter().galley(pos, label_g, color);
+    pos.y += lh + 2.0;
+    if let Some(g) = sub_g {
+        ui.painter().galley(pos, g, sub_color);
+    }
+    enabled && resp.clicked()
+}
+
+fn toggle_row(ui: &mut egui::Ui, label: &str, caption: &str, on: &mut bool) -> bool {
+    let w = ui.available_width();
+    let label_g = ui.painter().layout(label.to_owned(), FontId::proportional(14.0), TEXT, w - 64.0);
+    let cap_g = ui.painter().layout(caption.to_owned(), FontId::proportional(12.0), MUTED, w - 64.0);
+    let h = 12.0 + label_g.size().y + 2.0 + cap_g.size().y;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), HOVER);
+    }
+    let lh = label_g.size().y;
+    ui.painter().galley(rect.min + Vec2::new(10.0, 6.0), label_g, TEXT);
+    ui.painter().galley(rect.min + Vec2::new(10.0, 8.0 + lh), cap_g, MUTED);
+    let sw = egui::Rect::from_center_size(egui::pos2(rect.right() - 26.0, rect.center().y), Vec2::new(32.0, 18.0));
+    ui.painter().rect_filled(sw, CornerRadius::same(9), if *on { ACCENT } else { LINE });
+    let knob_x = if *on { sw.right() - 9.0 } else { sw.left() + 9.0 };
+    ui.painter().circle_filled(egui::pos2(knob_x, sw.center().y), 6.5, if *on { BAR } else { MUTED });
+    if resp.clicked() {
+        *on = !*on;
+        return true;
+    }
+    false
+}
+
+fn combo(ui: &mut egui::Ui, id: &str, items: &[&str], value: &mut usize) {
+    egui::ComboBox::from_id_salt(id).width(MENU_WIDTH - 8.0).selected_text(items[*value]).show_ui(ui, |ui| {
+        for (i, item) in items.iter().enumerate() {
+            ui.selectable_value(value, i, *item);
+        }
+    });
+}
+
+/// Static input level. A live meter needs audio, which this build lacks.
+fn level_meter(ui: &mut egui::Ui, level: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH - 8.0, 6.0), Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::same(3), LINE);
+    let mut fill = r;
+    fill.set_width(r.width() * level);
+    ui.painter().rect_filled(fill, CornerRadius::same(3), SPEAKING);
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(11.0), color);
+    let size = g.size() + Vec2::new(12.0, 4.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, color.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+    ui.painter().galley(rect.min + Vec2::new(6.0, 2.0), g, color);
+    resp
+}
+
+fn dot(ui: &mut egui::Ui, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+    ui.painter().circle_filled(r.center(), 4.0, color);
+}
+
+/// Default egui fonts lack arrow glyphs; paint the chevron.
+fn chevron(ui: &egui::Ui, c: Pos2, collapsed: bool) {
+    let pts = if collapsed {
+        vec![c + Vec2::new(-3.0, -5.0), c + Vec2::new(4.0, 0.0), c + Vec2::new(-3.0, 5.0)]
+    } else {
+        vec![c + Vec2::new(-5.0, -3.0), c + Vec2::new(5.0, -3.0), c + Vec2::new(0.0, 4.0)]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(pts, MUTED, Stroke::NONE));
+}
+
+fn avatar(ui: &mut egui::Ui, name: &str, speaking: bool, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    ui.painter().circle_filled(rect.center(), size / 2.0 - 1.0, HOVER);
+    if speaking {
+        ui.painter().circle_stroke(rect.center(), size / 2.0, Stroke::new(2.0, SPEAKING));
+    }
+    let initial: String = name.chars().take(1).collect();
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, FontId::proportional(size * 0.55), TEXT);
+}
+
+fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(text).color(BAR).strong()).fill(ACCENT).min_size(Vec2::new(90.0, 30.0)))
 }
 
 impl eframe::App for ShellApp {
@@ -284,23 +1025,23 @@ impl eframe::App for ShellApp {
             }
             ctx.request_repaint_after(limit - elapsed);
         }
-        if self.options.scenario == Scenario::Speaking {
+        if self.options.scenario == Scenario::Speaking && self.connected {
             let tick = (elapsed.as_millis() / model::SPEAKING_TICK.as_millis()) as u64;
             if tick != self.last_tick {
                 self.last_tick = tick;
-                self.local.speaking = model::simulated_speakers(&self.snapshot, tick);
+                self.local.speaking = model::simulated_speakers(self.snap(), tick);
             }
             let next = model::SPEAKING_TICK * (tick as u32 + 1);
             ctx.request_repaint_after(next.saturating_sub(elapsed));
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.local.selected = None;
-            self.popover_anchor = None;
+        if self.password.is_none() && self.confirm.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.close_popover();
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.stats.frame();
+        self.frame_no += 1;
         if self.debug_repaint {
             let causes = ui.ctx().repaint_causes();
             let events = ui.ctx().input(|i| i.raw.events.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>());
@@ -316,15 +1057,17 @@ impl eframe::App for ShellApp {
         let frame = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(12, 8));
         egui::Panel::top("top").exact_size(48.0).frame(frame(BAR)).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("call").exact_size(64.0).frame(frame(BAR)).show(ui, |ui| self.call_bar(ui));
-        egui::Panel::left("tree")
-            .exact_size(296.0)
-            .frame(frame(SIDEBAR))
-            .show(ui, |ui| self.tree(ui));
+        egui::Panel::left("tree").exact_size(296.0).frame(frame(SIDEBAR)).show(ui, |ui| {
+            ui.add_enabled_ui(self.connected, |ui| self.tree(ui));
+        });
         egui::CentralPanel::default()
             .frame(frame(CENTER).inner_margin(egui::Margin::symmetric(20, 12)))
             .show(ui, |ui| self.center(ui));
         let ctx = ui.ctx().clone();
-        self.popover(&ctx);
+        self.popovers(&ctx);
+        self.dialogs(&ctx);
+        self.apply();
+        self.toasts(&ctx);
     }
 }
 
@@ -338,15 +1081,18 @@ fn style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = CENTER;
     visuals.window_fill = RAISED;
-    visuals.extreme_bg_color = RAISED;
+    visuals.extreme_bg_color = SIDEBAR;
     visuals.override_text_color = Some(TEXT);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    for w in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        w.corner_radius = CornerRadius::same(6);
+    }
     visuals.selection.bg_fill = Color32::from_rgb(0x5A, 0x48, 0x22);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     ctx.set_visuals(visuals);
-    let _ = BG;
+    ctx.global_style_mut(|s| {
+        s.spacing.item_spacing = Vec2::new(8.0, 4.0);
+        s.spacing.button_padding = Vec2::new(10.0, 4.0);
+    });
 }
 
 fn main() -> eframe::Result {
@@ -358,7 +1104,6 @@ fn main() -> eframe::Result {
             .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
-    let _ = BTreeSet::<u32>::new();
     eframe::run_native(
         "Club Voice (egui shell)",
         native,

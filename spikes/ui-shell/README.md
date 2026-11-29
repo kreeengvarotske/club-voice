@@ -37,8 +37,43 @@ cv-shell-iced.exe  [--scenario idle|speaking] [--exit-after SECONDS]
 
 Things to try: collapse and expand rooms, click a participant to open the
 popover, change volume, mute locally, send a chat line, toggle mic and sound.
-Buttons without behavior (Saved servers, Devices, Move, Disconnect, Leave)
-are placeholders.
+In the Slint and iced shells, Saved servers, Devices, Move, Disconnect and
+Leave are placeholders.
+
+## Menus (egui shell)
+
+egui was chosen for the current client (2026-11-29), menus included. The egui
+shell implements the menu mockups against `MockServer`, an in-process stand-in
+for the v5 server in `model` that applies the contract's permission rules and
+returns its error codes. Nothing leaves the process.
+
+```
+cv-shell-egui.exe [--role member|moderator|manager|owner]   # default: moderator
+```
+
+- Participant menu (click or right-click a name): volume for you only with
+  Reset to 100%, "Don't hear NAME", and for moderators Move to room and
+  Disconnect from server, with a confirmation.
+- Room menu (right-click a room or its `...` button; double-click joins):
+  Join, Join as listener, and for room managers a Manage room section.
+  Delete room is owner-only and asks first.
+- Password dialog for locked rooms with Show/Hide and an inline error. The
+  demo password is `club-voice-demo`; Team B is full (limit 5) to show
+  `room_full`.
+- Server menu (the server button in the top bar): copy invite, saved servers,
+  disconnect and reconnect.
+- Devices popover (call bar): microphone and output lists, talk mode and key.
+  Device lists are fake and audio buttons are disabled.
+- Errors appear as toasts in plain language (`model::error_text`).
+
+Rules the menus follow: an item the viewer cannot use stays visible but
+greyed, with the reason under it; destructive actions come last, in red, and
+ask first; Enter never confirms a destructive dialog.
+
+Not in the v5 contract, so client-side only for now: "Join as listener" (no
+listener flag; the client keeps the mic off) and the Team B member limit
+(the snapshot carries no limits, so the UI learns about them from
+`room_full`).
 
 ## Building
 

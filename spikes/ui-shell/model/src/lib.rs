@@ -344,6 +344,166 @@ pub fn member_name(snapshot: &Snapshot, id: MemberId) -> Option<(&str, Role)> {
         .map(|m| (m.name.as_str(), m.role))
 }
 
+
+/// Plain-language text for a v5 error code: what happened and what to do.
+/// Unknown codes still produce a readable message that names the code.
+pub fn error_text(code: &str) -> (String, String) {
+    let (t, h) = match code {
+        "wrong_password" => ("Wrong room password.", "Check it with the room owner and try again."),
+        "entry_restricted" => ("Only room managers can enter this room.", "Ask a manager to move you in."),
+        "room_full" => ("This room is full.", "Try again when someone leaves."),
+        "missing_room" => ("This room no longer exists.", "The tree shows the current rooms."),
+        "permission_denied" => ("You cannot do that with your role.", "Your role may have changed. The tree shows the current state."),
+        "busy" => ("The server is busy.", "Wait a moment and try again."),
+        "room_has_children" => ("Remove the subrooms first.", "A room with subrooms cannot be deleted."),
+        "invalid_parent" => ("That room cannot be placed there.", "Choose another parent room."),
+        other => return (format!("The server refused the request ({other})."), "Try again. If it repeats, report the code.".to_string()),
+    };
+    (t.to_string(), h.to_string())
+}
+
+/// Why the viewer cannot join `room` right now, as a short reason for a
+/// disabled menu item. `None` means the join can be attempted (a locked room
+/// still asks for its password).
+pub fn join_blocker(snapshot: &Snapshot, room: &Room, capacity: Option<usize>) -> Option<&'static str> {
+    if room.id == snapshot.current_room {
+        return Some("You are already here");
+    }
+    if !can_enter(room, snapshot.role) {
+        return Some("Only room managers can enter");
+    }
+    if capacity.is_some_and(|c| room.members.len() >= c) {
+        return Some("The room is full");
+    }
+    None
+}
+
+/// In-process stand-in for the v5 server so the shell can exercise menus,
+/// errors and permission checks without a network. Behaves like the contract
+/// describes; it is not the server.
+#[derive(Debug, Clone)]
+pub struct MockServer {
+    pub snapshot: Snapshot,
+    /// Per-room member limits. The v5 snapshot does not carry limits, so
+    /// the UI only learns about them from `room_full`.
+    pub capacity: BTreeMap<RoomId, usize>,
+    /// Room passwords. Never sent to the UI.
+    passwords: BTreeMap<RoomId, String>,
+}
+
+/// Password for every locked room in the demo.
+pub const DEMO_ROOM_PASSWORD: &str = "club-voice-demo";
+
+impl MockServer {
+    pub fn demo(role: Role) -> Self {
+        let mut snapshot = demo_snapshot();
+        snapshot.role = role;
+        for room in &mut snapshot.rooms {
+            for m in &mut room.members {
+                if m.id == snapshot.member_id {
+                    m.role = role;
+                }
+            }
+        }
+        let passwords = snapshot
+            .rooms
+            .iter()
+            .filter(|r| r.locked)
+            .map(|r| (r.id, DEMO_ROOM_PASSWORD.to_string()))
+            .collect();
+        let capacity = snapshot
+            .rooms
+            .iter()
+            .filter(|r| r.name == "Team B")
+            .map(|r| (r.id, 5))
+            .collect();
+        Self { snapshot, capacity, passwords }
+    }
+
+    fn room(&self, id: RoomId) -> Result<&Room, &'static str> {
+        self.snapshot.rooms.iter().find(|r| r.id == id).ok_or("missing_room")
+    }
+
+    fn take_member(&mut self, id: MemberId) -> Option<Member> {
+        for room in &mut self.snapshot.rooms {
+            if let Some(i) = room.members.iter().position(|m| m.id == id) {
+                return Some(room.members.remove(i));
+            }
+        }
+        None
+    }
+
+    fn put_member(&mut self, room: RoomId, m: Member) {
+        if let Some(r) = self.snapshot.rooms.iter_mut().find(|r| r.id == room) {
+            r.members.push(m);
+        }
+    }
+
+    fn role_of(&self, id: MemberId) -> Option<Role> {
+        member_name(&self.snapshot, id).map(|(_, r)| r)
+    }
+
+    pub fn join(&mut self, room: RoomId, password: &str) -> Result<(), &'static str> {
+        let r = self.room(room)?;
+        if !can_enter(r, self.snapshot.role) {
+            return Err("entry_restricted");
+        }
+        if self.capacity.get(&room).is_some_and(|c| r.members.len() >= *c) {
+            return Err("room_full");
+        }
+        if r.locked && self.passwords.get(&room).map(String::as_str) != Some(password) {
+            return Err("wrong_password");
+        }
+        let me = self.snapshot.member_id;
+        let m = self.take_member(me).ok_or("permission_denied")?;
+        self.put_member(room, m);
+        self.snapshot.current_room = room;
+        self.snapshot.voice_epoch += 1;
+        Ok(())
+    }
+
+    pub fn move_member(&mut self, member: MemberId, room: RoomId) -> Result<(), &'static str> {
+        let target = self.role_of(member).ok_or("permission_denied")?;
+        if !can_moderate(self.snapshot.role, target) {
+            return Err("permission_denied");
+        }
+        let r = self.room(room)?;
+        if !can_enter(r, target) {
+            return Err("entry_restricted");
+        }
+        if self.capacity.get(&room).is_some_and(|c| r.members.len() >= *c) {
+            return Err("room_full");
+        }
+        let m = self.take_member(member).ok_or("permission_denied")?;
+        self.put_member(room, m);
+        Ok(())
+    }
+
+    pub fn kick(&mut self, member: MemberId) -> Result<(), &'static str> {
+        let target = self.role_of(member).ok_or("permission_denied")?;
+        if !can_moderate(self.snapshot.role, target) {
+            return Err("permission_denied");
+        }
+        self.take_member(member);
+        Ok(())
+    }
+
+    pub fn delete_room(&mut self, room: RoomId) -> Result<(), &'static str> {
+        if self.snapshot.role != Role::Owner {
+            return Err("permission_denied");
+        }
+        let r = self.room(room)?;
+        if self.snapshot.rooms.iter().any(|c| c.parent == Some(room)) {
+            return Err("room_has_children");
+        }
+        if !r.members.is_empty() || room == 0 {
+            return Err("permission_denied");
+        }
+        self.snapshot.rooms.retain(|r| r.id != room);
+        Ok(())
+    }
+}
+
 /// The club demo snapshot used by every shell: the v5 example extended with
 /// more rooms and occupants, including Cyrillic names to exercise fonts.
 pub const DEMO_SNAPSHOT: &str = include_str!("../../fixtures/club-demo.json");
@@ -385,12 +545,15 @@ pub enum Scenario {
 pub struct Options {
     pub scenario: Scenario,
     pub exit_after: Option<Duration>,
+    /// Viewer role in the demo, to see which menu items each role gets.
+    pub role: Role,
 }
 
 impl Options {
     pub fn from_args() -> Self {
         let mut scenario = Scenario::Idle;
         let mut exit_after = None;
+        let mut role = Role::Moderator;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             match a.as_str() {
@@ -406,12 +569,22 @@ impl Options {
                         .expect("--exit-after takes whole seconds");
                     exit_after = Some(Duration::from_secs(secs));
                 }
+                "--role" => {
+                    role = match args.next().as_deref() {
+                        Some("member") => Role::Member,
+                        Some("moderator") => Role::Moderator,
+                        Some("manager") => Role::RoomManager,
+                        Some("owner") => Role::Owner,
+                        other => panic!("unknown role {other:?}; use member, moderator, manager or owner"),
+                    }
+                }
                 other => panic!("unknown argument {other}"),
             }
         }
         Self {
             scenario,
             exit_after,
+            role,
         }
     }
 }
@@ -583,5 +756,37 @@ mod tests {
         let s = demo_snapshot();
         assert!(s.rooms.iter().any(|r| r.id == s.current_room));
         assert!(!simulated_speakers(&s, 0).is_empty());
+    }
+
+    #[test]
+    fn mock_server_enforces_contract_rules() {
+        let mut srv = MockServer::demo(Role::Member);
+        let team_b = 2;
+        assert_eq!(srv.join(team_b, "x"), Err("room_full"));
+        srv.kick(44).unwrap_err();
+        let mut owner = MockServer::demo(Role::Owner);
+        owner.kick(44).unwrap();
+        assert_eq!(owner.join(team_b, "wrong"), Err("wrong_password"));
+        assert_eq!(owner.join(team_b, DEMO_ROOM_PASSWORD), Ok(()));
+        assert_eq!(owner.snapshot.current_room, team_b);
+        assert_eq!(srv.join(4, ""), Err("entry_restricted"));
+        assert_eq!(owner.delete_room(1), Err("room_has_children"));
+    }
+
+    #[test]
+    fn moderator_cannot_move_owner_or_into_manager_room() {
+        let mut srv = MockServer::demo(Role::Moderator);
+        assert_eq!(srv.move_member(1, 0), Err("permission_denied"));
+        assert_eq!(srv.move_member(21, 4), Err("entry_restricted"));
+        assert_eq!(srv.move_member(21, 0), Ok(()));
+    }
+
+    #[test]
+    fn every_contract_error_has_plain_text() {
+        for code in ["wrong_password", "entry_restricted", "room_full", "missing_room", "permission_denied", "busy", "room_has_children", "invalid_parent", "something_new"] {
+            let (text, hint) = error_text(code);
+            assert!(!text.is_empty() && !hint.is_empty(), "{code}");
+        }
+        assert!(error_text("something_new").0.contains("something_new"));
     }
 }
