@@ -251,19 +251,36 @@ impl Shell {
         let rows: Vec<TreeRow> = model::tree_rows(&self.snapshot, &self.local.collapsed)
             .into_iter()
             .map(|row| match row.kind {
-                RowKind::Room { id, locked, entry_restricted, voice_restricted, member_count, collapsed, current } => TreeRow {
+                RowKind::Room {
+                    id,
+                    locked,
+                    entry_restricted,
+                    voice_restricted,
+                    member_count,
+                    collapsed,
+                    current,
+                    ..
+                } => TreeRow {
                     depth: row.depth as i32,
                     label: row.label.into(),
                     is_room: true,
                     id: id as i32,
                     locked,
-                    tag: if entry_restricted { "Managers".into() } else if voice_restricted { "Listen only".into() } else { SharedString::new() },
+                    tag: if entry_restricted {
+                        "Managers".into()
+                    } else if voice_restricted {
+                        "Listen only".into()
+                    } else {
+                        SharedString::new()
+                    },
                     count: member_count.to_string().into(),
                     collapsed,
                     current,
                     ..Default::default()
                 },
-                RowKind::Member { id, role, is_self, .. } => {
+                RowKind::Member {
+                    id, role, is_self, ..
+                } => {
                     let vol = self.local.volume_of(id);
                     let mut note = String::new();
                     if vol != 100 {
@@ -304,7 +321,11 @@ impl Shell {
             self.local
                 .chat
                 .iter()
-                .map(|l| ChatRow { author: l.author.as_str().into(), time: l.time.as_str().into(), text: l.text.as_str().into() })
+                .map(|l| ChatRow {
+                    author: l.author.as_str().into(),
+                    time: l.time.as_str().into(),
+                    text: l.text.as_str().into(),
+                })
                 .collect::<Vec<_>>(),
         );
     }
@@ -312,7 +333,10 @@ impl Shell {
 
 fn main() -> Result<(), slint::PlatformError> {
     let options = Options::from_args();
-    let stats = Rc::new(RefCell::new(model::FrameStats::new("slint", options.scenario)));
+    let stats = Rc::new(RefCell::new(model::FrameStats::new(
+        "slint",
+        options.scenario,
+    )));
     let snapshot = model::demo_snapshot();
     let mut local = LocalState::default();
     for line in model::demo_chat() {
@@ -331,10 +355,16 @@ fn main() -> Result<(), slint::PlatformError> {
         s.rebuild_chat();
         ui.set_rows(ModelRc::from(s.rows.clone()));
         ui.set_chat(ModelRc::from(s.chat.clone()));
-        let room = s.snapshot.rooms.iter().find(|r| r.id == s.snapshot.current_room);
+        let room = s
+            .snapshot
+            .rooms
+            .iter()
+            .find(|r| r.id == s.snapshot.current_room);
         ui.set_room_title(model::room_name(&s.snapshot, s.snapshot.current_room).into());
         let status = match room {
-            Some(r) if model::can_talk(r, s.snapshot.role) => format!("{} people · You can talk", r.members.len()),
+            Some(r) if model::can_talk(r, s.snapshot.role) => {
+                format!("{} people · You can talk", r.members.len())
+            }
             Some(r) => format!("{} people · Listen only", r.members.len()),
             None => String::new(),
         };
@@ -409,7 +439,11 @@ fn main() -> Result<(), slint::PlatformError> {
         if text.trim().is_empty() {
             return;
         }
-        sh.borrow_mut().local.push_chat(model::ChatLine { author: "Alex".into(), time: "now".into(), text: text.to_string() });
+        sh.borrow_mut().local.push_chat(model::ChatLine {
+            author: "Alex".into(),
+            time: "now".into(),
+            text: text.to_string(),
+        });
         sh.borrow().rebuild_chat();
     });
 
@@ -441,15 +475,19 @@ fn main() -> Result<(), slint::PlatformError> {
     if options.scenario == Scenario::Speaking {
         let sh = shell.clone();
         let tick = std::cell::Cell::new(0u64);
-        speaking_timer.start(slint::TimerMode::Repeated, model::SPEAKING_TICK, move || {
-            let t = tick.get();
-            tick.set(t + 1);
-            let mut s = sh.borrow_mut();
-            let speakers = model::simulated_speakers(&s.snapshot, t);
-            s.local.speaking = speakers;
-            drop(s);
-            sh.borrow().rebuild_rows();
-        });
+        speaking_timer.start(
+            slint::TimerMode::Repeated,
+            model::SPEAKING_TICK,
+            move || {
+                let t = tick.get();
+                tick.set(t + 1);
+                let mut s = sh.borrow_mut();
+                let speakers = model::simulated_speakers(&s.snapshot, t);
+                s.local.speaking = speakers;
+                drop(s);
+                sh.borrow().rebuild_rows();
+            },
+        );
     }
     if let Some(limit) = options.exit_after {
         slint::Timer::single_shot(limit, || {

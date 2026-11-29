@@ -31,11 +31,17 @@ pub enum Role {
 
 impl Role {
     pub fn manages_rooms(self) -> bool {
-        matches!(self, Role::RoomManager | Role::RoomManagerModerator | Role::Owner)
+        matches!(
+            self,
+            Role::RoomManager | Role::RoomManagerModerator | Role::Owner
+        )
     }
 
     pub fn moderates(self) -> bool {
-        matches!(self, Role::Moderator | Role::RoomManagerModerator | Role::Owner)
+        matches!(
+            self,
+            Role::Moderator | Role::RoomManagerModerator | Role::Owner
+        )
     }
 
     /// Short badge for the tree. `None` for ordinary members.
@@ -70,6 +76,10 @@ pub struct Room {
     pub parent: Option<RoomId>,
     pub access: Access,
     pub locked: bool,
+    /// Made by a player; the server closes it after it has been empty for
+    /// five minutes. Absent in older replies.
+    #[serde(default)]
+    pub temporary: bool,
     pub members: Vec<Member>,
 }
 
@@ -79,6 +89,9 @@ pub struct Snapshot {
     pub member_id: MemberId,
     pub role: Role,
     pub voice_epoch: u64,
+    /// The server lets players create temporary rooms.
+    #[serde(default)]
+    pub temporary_rooms_enabled: bool,
     pub rooms: Vec<Room>,
 }
 
@@ -131,6 +144,7 @@ pub enum RowKind {
         member_count: usize,
         collapsed: bool,
         current: bool,
+        temporary: bool,
     },
     Member {
         id: MemberId,
@@ -155,7 +169,9 @@ pub fn tree_rows(snapshot: &Snapshot, collapsed: &BTreeSet<RoomId>) -> Vec<Row> 
     let mut children: BTreeMap<Option<RoomId>, Vec<&Room>> = BTreeMap::new();
     for room in &snapshot.rooms {
         let parent = match room.parent {
-            Some(p) if p != room.id && known.contains(&p) && !on_cycle(snapshot, room.id) => Some(p),
+            Some(p) if p != room.id && known.contains(&p) && !on_cycle(snapshot, room.id) => {
+                Some(p)
+            }
             _ => None,
         };
         children.entry(parent).or_default().push(room);
@@ -183,6 +199,7 @@ pub fn tree_rows(snapshot: &Snapshot, collapsed: &BTreeSet<RoomId>) -> Vec<Row> 
                 member_count: room.members.len(),
                 collapsed: is_collapsed,
                 current: room.id == snapshot.current_room,
+                temporary: room.temporary,
             },
         });
         if is_collapsed {
@@ -312,7 +329,11 @@ impl LocalState {
 /// Deterministic speaking simulation for the "speaking" scenario: at each
 /// tick a rotating pair of non-self members in the current room talks.
 pub fn simulated_speakers(snapshot: &Snapshot, tick: u64) -> BTreeSet<MemberId> {
-    let Some(room) = snapshot.rooms.iter().find(|r| r.id == snapshot.current_room) else {
+    let Some(room) = snapshot
+        .rooms
+        .iter()
+        .find(|r| r.id == snapshot.current_room)
+    else {
         return BTreeSet::new();
     };
     let others: Vec<MemberId> = room
@@ -352,29 +373,75 @@ pub fn member_name(snapshot: &Snapshot, id: MemberId) -> Option<(&str, Role)> {
         .map(|m| (m.name.as_str(), m.role))
 }
 
-
 /// Plain-language text for a v5 error code: what happened and what to do.
 /// Unknown codes still produce a readable message that names the code.
 pub fn error_text(code: &str) -> (String, String) {
     let (t, h) = match code {
-        "wrong_password" => ("Wrong room password.", "Check it with the room owner and try again."),
-        "entry_restricted" => ("Only room managers can enter this room.", "Ask a manager to move you in."),
+        "wrong_password" => (
+            "Wrong room password.",
+            "Check it with the room owner and try again.",
+        ),
+        "entry_restricted" => (
+            "Only room managers can enter this room.",
+            "Ask a manager to move you in.",
+        ),
         "room_full" => ("This room is full.", "Try again when someone leaves."),
-        "missing_room" => ("This room no longer exists.", "The tree shows the current rooms."),
-        "permission_denied" => ("You cannot do that with your role.", "Your role may have changed. The tree shows the current state."),
+        "missing_room" => (
+            "This room no longer exists.",
+            "The tree shows the current rooms.",
+        ),
+        "permission_denied" => (
+            "You cannot do that with your role.",
+            "Your role may have changed. The tree shows the current state.",
+        ),
         "busy" => ("The server is busy.", "Wait a moment and try again."),
-        "room_has_children" => ("Remove the subrooms first.", "A room with subrooms cannot be deleted."),
-        "invalid_parent" => ("That room cannot be placed there.", "Choose another parent room."),
-        "room_limit" => ("The server has as many rooms as it allows.", "Delete a room you no longer need first."),
-        "name_already_used" => ("A room with that name already exists.", "Pick another name."),
-        "unknown_member" => ("That person is no longer on the server.", "The member list shows who is here now."),
-        "storage_unavailable" => ("The server could not save this change.", "Try again later. If it repeats, tell the server owner."),
-        "protected_room" => ("This room cannot be changed or deleted.", "Lobby, Team A and Team B always stay."),
+        "room_has_children" => (
+            "Remove the subrooms first.",
+            "A room with subrooms cannot be deleted.",
+        ),
+        "invalid_parent" => (
+            "That room cannot be placed there.",
+            "Choose another parent room.",
+        ),
+        "room_limit" => (
+            "The server has as many rooms as it allows.",
+            "Delete a room you no longer need first.",
+        ),
+        "name_already_used" => (
+            "A room with that name already exists.",
+            "Pick another name.",
+        ),
+        "unknown_member" => (
+            "That person is no longer on the server.",
+            "The member list shows who is here now.",
+        ),
+        "storage_unavailable" => (
+            "The server could not save this change.",
+            "Try again later. If it repeats, tell the server owner.",
+        ),
+        "protected_room" => (
+            "This room cannot be changed or deleted.",
+            "Lobby, Team A and Team B always stay.",
+        ),
         "room_occupied" => ("People are still in this room.", "Move everyone out first."),
-        "identity_in_use" => ("You are already connected from another window.", "Close the other Club Voice window and reconnect."),
-        "role_limit" => ("The server has as many staff in that role as it allows.", "Remove the role from someone else first."),
-        "invalid_request" => ("The server did not understand the request.", "Check that the app and the server are the same version."),
-        other => return (format!("The server refused the request ({other})."), "Try again. If it repeats, report the code.".to_string()),
+        "identity_in_use" => (
+            "You are already connected from another window.",
+            "Close the other Club Voice window and reconnect.",
+        ),
+        "role_limit" => (
+            "The server has as many staff in that role as it allows.",
+            "Remove the role from someone else first.",
+        ),
+        "invalid_request" => (
+            "The server did not understand the request.",
+            "Check that the app and the server are the same version.",
+        ),
+        other => {
+            return (
+                format!("The server refused the request ({other})."),
+                "Try again. If it repeats, report the code.".to_string(),
+            );
+        }
     };
     (t.to_string(), h.to_string())
 }
@@ -382,7 +449,11 @@ pub fn error_text(code: &str) -> (String, String) {
 /// Why the viewer cannot join `room` right now, as a short reason for a
 /// disabled menu item. `None` means the join can be attempted (a locked room
 /// still asks for its password).
-pub fn join_blocker(snapshot: &Snapshot, room: &Room, capacity: Option<usize>) -> Option<&'static str> {
+pub fn join_blocker(
+    snapshot: &Snapshot,
+    room: &Room,
+    capacity: Option<usize>,
+) -> Option<&'static str> {
     if room.id == snapshot.current_room {
         return Some("You are already here");
     }
@@ -406,6 +477,23 @@ pub struct MockServer {
     pub capacity: BTreeMap<RoomId, usize>,
     /// Room passwords. Never sent to the UI.
     passwords: BTreeMap<RoomId, String>,
+    /// Temporary rooms that are empty, and since when.
+    empty_since: BTreeMap<RoomId, Duration>,
+}
+
+/// How long an empty temporary room stays (server default in v5).
+pub const TEMPORARY_IDLE: Duration = Duration::from_secs(5 * 60);
+/// Temporary rooms a server allows at once (v5).
+pub const TEMPORARY_LIMIT: usize = 8;
+
+/// A room password, when set, has 16 to 128 bytes (v5).
+pub fn room_password_ok(password: &str) -> bool {
+    password.is_empty() || ((16..=128).contains(&password.len()) && !password.contains('\0'))
+}
+
+/// A room name: not blank, at most 48 bytes, no control characters (v5).
+pub fn room_name_ok(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 48 && !name.chars().any(char::is_control)
 }
 
 /// Password for every locked room in the demo.
@@ -434,11 +522,106 @@ impl MockServer {
             .filter(|r| r.name == "Team B")
             .map(|r| (r.id, 5))
             .collect();
-        Self { snapshot, capacity, passwords }
+        snapshot.temporary_rooms_enabled = true;
+        Self {
+            snapshot,
+            capacity,
+            passwords,
+            empty_since: BTreeMap::new(),
+        }
+    }
+
+    /// Create a temporary root room and move into it, like `create_temporary`.
+    /// One per person at a time, at most `TEMPORARY_LIMIT` on the server.
+    pub fn create_temporary(&mut self, name: &str, password: &str) -> Result<RoomId, &'static str> {
+        if !self.snapshot.temporary_rooms_enabled {
+            return Err("permission_denied");
+        }
+        if !room_name_ok(name) || !room_password_ok(password) {
+            return Err("invalid_request");
+        }
+        if self
+            .snapshot
+            .rooms
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case(name.trim()))
+        {
+            return Err("name_already_used");
+        }
+        let current = self.room(self.snapshot.current_room).ok();
+        if current.is_some_and(|r| r.temporary)
+            || self.snapshot.rooms.iter().filter(|r| r.temporary).count() >= TEMPORARY_LIMIT
+        {
+            return Err("room_limit");
+        }
+        let id = self.snapshot.rooms.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        self.snapshot.rooms.push(Room {
+            id,
+            name: name.trim().to_string(),
+            parent: None,
+            access: Access {
+                manager_entry: false,
+                manager_voice: false,
+            },
+            locked: !password.is_empty(),
+            temporary: true,
+            members: Vec::new(),
+        });
+        if !password.is_empty() {
+            self.passwords.insert(id, password.to_string());
+        }
+        self.join(id, password)?;
+        Ok(id)
+    }
+
+    /// Close temporary rooms that have been empty for `TEMPORARY_IDLE`.
+    /// Returns the closed rooms' names and when to call again, if ever.
+    pub fn expire_temporary(&mut self, now: Duration) -> (Vec<String>, Option<Duration>) {
+        for r in self.snapshot.rooms.iter().filter(|r| r.temporary) {
+            if r.members.is_empty() {
+                self.empty_since.entry(r.id).or_insert(now);
+            } else {
+                self.empty_since.remove(&r.id);
+            }
+        }
+        let due: Vec<RoomId> = self
+            .empty_since
+            .iter()
+            .filter(|(_, t)| now >= **t + TEMPORARY_IDLE)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut closed = Vec::new();
+        for id in due {
+            self.empty_since.remove(&id);
+            if let Some(i) = self.snapshot.rooms.iter().position(|r| r.id == id) {
+                closed.push(self.snapshot.rooms.remove(i).name);
+                self.passwords.remove(&id);
+            }
+        }
+        self.empty_since
+            .retain(|id, _| self.snapshot.rooms.iter().any(|r| r.id == *id));
+        let next = self.empty_since.values().map(|t| *t + TEMPORARY_IDLE).min();
+        (closed, next)
+    }
+
+    /// Demo only: someone accepts an invitation and comes to `room`.
+    pub fn bring(&mut self, member: MemberId, room: RoomId) -> Result<(), &'static str> {
+        let r = self.room(room)?;
+        let role = self.role_of(member).ok_or("unknown_member")?;
+        if !can_enter(r, role) {
+            return Err("entry_restricted");
+        }
+        let m = self.take_member(member).ok_or("unknown_member")?;
+        self.put_member(room, m);
+        Ok(())
     }
 
     fn room(&self, id: RoomId) -> Result<&Room, &'static str> {
-        self.snapshot.rooms.iter().find(|r| r.id == id).ok_or("missing_room")
+        self.snapshot
+            .rooms
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or("missing_room")
     }
 
     fn take_member(&mut self, id: MemberId) -> Option<Member> {
@@ -465,7 +648,11 @@ impl MockServer {
         if !can_enter(r, self.snapshot.role) {
             return Err("entry_restricted");
         }
-        if self.capacity.get(&room).is_some_and(|c| r.members.len() >= *c) {
+        if self
+            .capacity
+            .get(&room)
+            .is_some_and(|c| r.members.len() >= *c)
+        {
             return Err("room_full");
         }
         if r.locked && self.passwords.get(&room).map(String::as_str) != Some(password) {
@@ -488,7 +675,11 @@ impl MockServer {
         if !can_enter(r, target) {
             return Err("entry_restricted");
         }
-        if self.capacity.get(&room).is_some_and(|c| r.members.len() >= *c) {
+        if self
+            .capacity
+            .get(&room)
+            .is_some_and(|c| r.members.len() >= *c)
+        {
             return Err("room_full");
         }
         let m = self.take_member(member).ok_or("permission_denied")?;
@@ -530,7 +721,14 @@ pub const CONTRACT_EXAMPLE: &str = include_str!("../../fixtures/v5-contract-exam
 
 /// What the client shows before it is connected anywhere: no rooms, nobody.
 pub fn empty_snapshot() -> Snapshot {
-    Snapshot { current_room: 0, member_id: 0, role: Role::Member, voice_epoch: 0, rooms: Vec::new() }
+    Snapshot {
+        current_room: 0,
+        member_id: 0,
+        role: Role::Member,
+        voice_epoch: 0,
+        temporary_rooms_enabled: false,
+        rooms: Vec::new(),
+    }
 }
 
 pub fn demo_snapshot() -> Snapshot {
@@ -549,9 +747,72 @@ pub fn demo_chat() -> Vec<ChatLine> {
     vec![
         line("Лена", "21:02", "Rotate to B after this round."),
         line("Костя", "21:03", "OK, I will take mid."),
-        line("Alex", "21:03", "Push-to-talk is on Mouse 4, ping me if I cut out."),
+        line(
+            "Alex",
+            "21:03",
+            "Push-to-talk is on F8, ping me if I cut out.",
+        ),
         line("Тимур", "21:05", "Back in two minutes, sound off."),
     ]
+}
+
+/// Minute of the day from a chat time such as "21:03" or "18:50 UTC".
+/// `None` for anything else ("now").
+pub fn chat_minute(time: &str) -> Option<u32> {
+    let (h, rest) = time.split_once(':')?;
+    let m: String = rest.chars().take(2).collect();
+    let (h, m): (u32, u32) = (h.trim().parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// Gap after which a new block starts even for the same author.
+pub const CHAT_GROUP_MINUTES: u32 = 3;
+
+/// For each line, whether it starts a new block: another author, or more
+/// than `CHAT_GROUP_MINUTES` since the previous line.
+pub fn chat_breaks(lines: &[ChatLine]) -> Vec<bool> {
+    let mut out = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        let new = match i.checked_sub(1).map(|p| &lines[p]) {
+            None => true,
+            Some(prev) if prev.author != line.author => true,
+            Some(prev) => match (chat_minute(&prev.time), chat_minute(&line.time)) {
+                (Some(a), Some(b)) => (b + 1440 - a) % 1440 > CHAT_GROUP_MINUTES,
+                _ => false,
+            },
+        };
+        out.push(new);
+    }
+    out
+}
+
+/// An invitation to one room on one server, as a short link people can
+/// paste into the start screen: `club-voice://HOST:PORT/room/ID`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomInvite {
+    pub address: String,
+    pub room: RoomId,
+}
+
+impl RoomInvite {
+    pub const SCHEME: &'static str = "club-voice://";
+
+    pub fn link(&self) -> String {
+        format!("{}{}/room/{}", Self::SCHEME, self.address, self.room)
+    }
+
+    /// Accepts the link, with or without a trailing slash. A plain address
+    /// is not an invitation.
+    pub fn parse(text: &str) -> Option<Self> {
+        let rest = text.trim().strip_prefix(Self::SCHEME)?;
+        let (address, room) = rest.trim_end_matches('/').split_once("/room/")?;
+        let room = room.parse().ok()?;
+        let ok = !address.is_empty() && !address.contains(['/', ' ', '?', '#']);
+        ok.then(|| Self {
+            address: address.to_string(),
+            room,
+        })
+    }
 }
 
 /// Command-line options shared by all shells.
@@ -601,7 +862,9 @@ impl Options {
                         Some("moderator") => Role::Moderator,
                         Some("manager") => Role::RoomManager,
                         Some("owner") => Role::Owner,
-                        other => panic!("unknown role {other:?}; use member, moderator, manager or owner"),
+                        other => panic!(
+                            "unknown role {other:?}; use member, moderator, manager or owner"
+                        ),
                     }
                 }
                 "--demo" => demo = true,
@@ -693,7 +956,11 @@ pub fn server_members(snapshot: &Snapshot, filter: &str) -> Vec<ServerMember> {
         })
         .filter(|m| needle.is_empty() || m.name.to_lowercase().contains(&needle))
         .collect();
-    out.sort_by(|a, b| role_rank(a.role).cmp(&role_rank(b.role)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out.sort_by(|a, b| {
+        role_rank(a.role)
+            .cmp(&role_rank(b.role))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     out
 }
 
@@ -791,8 +1058,19 @@ mod tests {
                 (0, "Team B"),
             ]
         );
-        assert!(matches!(rows[2].kind, RowKind::Room { current: true, locked: true, voice_restricted: true, .. }));
-        assert!(matches!(rows[3].kind, RowKind::Member { is_self: true, .. }));
+        assert!(matches!(
+            rows[2].kind,
+            RowKind::Room {
+                current: true,
+                locked: true,
+                voice_restricted: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            rows[3].kind,
+            RowKind::Member { is_self: true, .. }
+        ));
     }
 
     #[test]
@@ -815,7 +1093,10 @@ mod tests {
             .filter(|r| matches!(r.kind, RowKind::Room { .. }))
             .map(|r| r.label.as_str())
             .collect();
-        assert_eq!(rooms, BTreeSet::from(["Lobby", "Team A", "Team B", "Briefing"]));
+        assert_eq!(
+            rooms,
+            BTreeSet::from(["Lobby", "Team A", "Team B", "Briefing"])
+        );
     }
 
     #[test]
@@ -845,7 +1126,11 @@ mod tests {
         let mut after = before.clone();
         after.current_room = 1;
         let mut local = LocalState::default();
-        local.push_chat(ChatLine { author: "a".into(), time: "t".into(), text: "x".into() });
+        local.push_chat(ChatLine {
+            author: "a".into(),
+            time: "t".into(),
+            text: "x".into(),
+        });
         local.selected = Some(21);
         local.on_snapshot(Some(&before), &after);
         assert!(local.chat.is_empty());
@@ -856,7 +1141,11 @@ mod tests {
     fn chat_history_is_bounded_and_volume_clamped() {
         let mut local = LocalState::default();
         for i in 0..(CHAT_HISTORY_LIMIT + 5) {
-            local.push_chat(ChatLine { author: "a".into(), time: "t".into(), text: i.to_string() });
+            local.push_chat(ChatLine {
+                author: "a".into(),
+                time: "t".into(),
+                text: i.to_string(),
+            });
         }
         assert_eq!(local.chat.len(), CHAT_HISTORY_LIMIT);
         assert_eq!(local.chat[0].text, "5");
@@ -900,17 +1189,111 @@ mod tests {
     fn every_contract_error_has_plain_text() {
         // Every v5 error (docs/ROOM_PROTOCOL_V5.md at c56ce1d) has its own words.
         let v5 = [
-            "invalid_request", "permission_denied", "entry_restricted", "wrong_password", "missing_room", "room_full",
-            "room_limit", "name_already_used", "unknown_member", "storage_unavailable", "busy", "protected_room",
-            "room_occupied", "room_has_children", "invalid_parent", "identity_in_use", "role_limit",
+            "invalid_request",
+            "permission_denied",
+            "entry_restricted",
+            "wrong_password",
+            "missing_room",
+            "room_full",
+            "room_limit",
+            "name_already_used",
+            "unknown_member",
+            "storage_unavailable",
+            "busy",
+            "protected_room",
+            "room_occupied",
+            "room_has_children",
+            "invalid_parent",
+            "identity_in_use",
+            "role_limit",
         ];
         for code in v5 {
             let (text, hint) = error_text(code);
             assert!(!text.is_empty() && !hint.is_empty(), "{code}");
-            assert!(!text.starts_with("The server refused the request"), "{code} falls back to the generic text");
+            assert!(
+                !text.starts_with("The server refused the request"),
+                "{code} falls back to the generic text"
+            );
         }
         assert!(error_text("something_new").0.contains("something_new"));
     }
+    #[test]
+    fn temporary_rooms_follow_the_contract_and_close_when_empty() {
+        let mut s = MockServer::demo(Role::Member);
+        let t0 = Duration::from_secs(10);
+        assert_eq!(s.create_temporary("  ", ""), Err("invalid_request"));
+        assert_eq!(s.create_temporary("Duo", "short"), Err("invalid_request"));
+        assert_eq!(s.create_temporary("Team A", ""), Err("name_already_used"));
+        let id = s.create_temporary("Duo", "duo-password-1234").unwrap();
+        assert_eq!(s.snapshot.current_room, id);
+        let room = s.snapshot.rooms.iter().find(|r| r.id == id).unwrap();
+        assert!(room.temporary && room.locked && room.parent.is_none());
+        assert_eq!(s.create_temporary("Second", ""), Err("room_limit"));
+        // Occupied: never closes.
+        assert_eq!(s.expire_temporary(t0), (vec![], None));
+        s.join(0, "").unwrap();
+        let (closed, next) = s.expire_temporary(t0);
+        assert!(closed.is_empty());
+        assert_eq!(next, Some(t0 + TEMPORARY_IDLE));
+        // Coming back clears the countdown.
+        s.join(id, "duo-password-1234").unwrap();
+        assert_eq!(s.expire_temporary(t0 + Duration::from_secs(60)).1, None);
+        s.join(0, "").unwrap();
+        let later = t0 + Duration::from_secs(120);
+        assert!(s.expire_temporary(later).0.is_empty());
+        assert!(
+            s.expire_temporary(later + TEMPORARY_IDLE - Duration::from_secs(1))
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            s.expire_temporary(later + TEMPORARY_IDLE).0,
+            vec!["Duo".to_string()]
+        );
+        assert!(s.snapshot.rooms.iter().all(|r| r.id != id));
+    }
+
+    #[test]
+    fn chat_blocks_break_on_author_and_three_minutes() {
+        let l = |a: &str, t: &str| ChatLine {
+            author: a.into(),
+            time: t.into(),
+            text: "x".into(),
+        };
+        let lines = [
+            l("A", "21:00"),
+            l("A", "21:03"),
+            l("A", "21:07"),
+            l("B", "21:07"),
+            l("B", "now"),
+            l("A", "23:59 UTC"),
+            l("A", "00:01 UTC"),
+        ];
+        assert_eq!(
+            chat_breaks(&lines),
+            vec![true, false, true, true, false, true, false]
+        );
+        assert_eq!(chat_minute("18:50 UTC"), Some(18 * 60 + 50));
+        assert_eq!(chat_minute("now"), None);
+    }
+
+    #[test]
+    fn room_invite_links_round_trip() {
+        let i = RoomInvite {
+            address: "192.168.1.20:40772".into(),
+            room: 7,
+        };
+        assert_eq!(i.link(), "club-voice://192.168.1.20:40772/room/7");
+        assert_eq!(RoomInvite::parse(&i.link()), Some(i.clone()));
+        assert_eq!(
+            RoomInvite::parse(" club-voice://192.168.1.20:40772/room/7/ "),
+            Some(i)
+        );
+        assert_eq!(RoomInvite::parse("192.168.1.20:40772"), None);
+        assert_eq!(RoomInvite::parse("club-voice://host/room/x"), None);
+        assert_eq!(RoomInvite::parse("club-voice:///room/1"), None);
+    }
+
     #[test]
     fn server_members_lists_everyone_staff_first_and_filters() {
         let s = demo_snapshot();
@@ -931,7 +1314,11 @@ mod tests {
     #[test]
     fn direct_messages_track_tabs_unread_and_limit() {
         let mut dm = DirectMessages::default();
-        let line = |t: &str| ChatLine { author: "A".into(), time: "now".into(), text: t.into() };
+        let line = |t: &str| ChatLine {
+            author: "A".into(),
+            time: "now".into(),
+            text: t.into(),
+        };
         dm.push(7, line("hi"), false);
         assert_eq!(dm.open, vec![7]);
         assert!(dm.unread.contains(&7));
@@ -941,10 +1328,17 @@ mod tests {
             dm.push(7, line(&i.to_string()), true);
         }
         assert_eq!(dm.lines(7).len(), CHAT_HISTORY_LIMIT);
-        assert_eq!(dm.lines(7).last().unwrap().text, (CHAT_HISTORY_LIMIT + 4).to_string());
+        assert_eq!(
+            dm.lines(7).last().unwrap().text,
+            (CHAT_HISTORY_LIMIT + 4).to_string()
+        );
         dm.close(7);
         assert!(dm.open.is_empty());
-        assert_eq!(dm.lines(7).len(), CHAT_HISTORY_LIMIT, "closing a tab keeps the history");
+        assert_eq!(
+            dm.lines(7).len(),
+            CHAT_HISTORY_LIMIT,
+            "closing a tab keeps the history"
+        );
         assert!(dm.lines(8).is_empty());
     }
     #[test]

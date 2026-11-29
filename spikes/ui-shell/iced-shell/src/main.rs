@@ -6,7 +6,10 @@
 use std::cell::Cell;
 
 use cv_ui_model as model;
-use iced::widget::{button, checkbox, column, container, mouse_area, row, scrollable, slider, space, stack, text, text_input};
+use iced::widget::{
+    button, checkbox, column, container, mouse_area, row, scrollable, slider, space, stack, text,
+    text_input,
+};
 use iced::{Border, Color, Element, Font, Length, Padding, Subscription, Task, Theme, font};
 use model::{LocalState, MemberId, Options, RoomId, RowKind, Scenario, Snapshot};
 
@@ -25,7 +28,10 @@ const SPEAKING: Color = rgb(0x4F, 0xD1, 0xA5);
 const OFF: Color = rgb(0xFF, 0x8A, 0x80);
 const DANGER: Color = rgb(0xC6, 0x2F, 0x35);
 
-const BOLD: Font = Font { weight: font::Weight::Semibold, ..Font::DEFAULT };
+const BOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
 
 #[derive(Debug, Clone)]
 enum Message {
@@ -102,7 +108,11 @@ impl Shell {
             Message::Send => {
                 if !self.draft.trim().is_empty() {
                     let text = std::mem::take(&mut self.draft);
-                    self.local.push_chat(model::ChatLine { author: "Alex".into(), time: "now".into(), text });
+                    self.local.push_chat(model::ChatLine {
+                        author: "Alex".into(),
+                        time: "now".into(),
+                        text,
+                    });
                 }
             }
             Message::ToggleMic => self.local.mic_on = !self.local.mic_on,
@@ -138,11 +148,17 @@ impl Shell {
         let top = container(
             row![
                 text("Club Voice").font(BOLD).color(ACCENT),
-                button(text("Arena Club   LAN · 192.168.1.20:40772")).on_press(Message::Noop).style(button::secondary),
-                button(text("Saved servers")).on_press(Message::Noop).style(button::secondary),
+                button(text("Arena Club   LAN · 192.168.1.20:40772"))
+                    .on_press(Message::Noop)
+                    .style(button::secondary),
+                button(text("Saved servers"))
+                    .on_press(Message::Noop)
+                    .style(button::secondary),
                 space::horizontal(),
                 text("● Connected").color(SPEAKING),
-                button(text("Settings")).on_press(Message::Noop).style(button::secondary),
+                button(text("Settings"))
+                    .on_press(Message::Noop)
+                    .style(button::secondary),
             ]
             .spacing(12)
             .align_y(iced::Alignment::Center),
@@ -157,10 +173,21 @@ impl Shell {
         for r in model::tree_rows(&self.snapshot, &self.local.collapsed) {
             let indent = r.depth as f32 * 16.0;
             match r.kind {
-                RowKind::Room { id, locked, entry_restricted, voice_restricted, member_count, collapsed, current } => {
+                RowKind::Room {
+                    id,
+                    locked,
+                    entry_restricted,
+                    voice_restricted,
+                    member_count,
+                    collapsed,
+                    current,
+                    ..
+                } => {
                     let mut line = row![
                         text(if collapsed { "▸" } else { "▾" }).color(MUTED),
-                        text(r.label.clone()).color(if current { Color::WHITE } else { TEXT }).font(if current { BOLD } else { Font::DEFAULT }),
+                        text(r.label.clone())
+                            .color(if current { Color::WHITE } else { TEXT })
+                            .font(if current { BOLD } else { Font::DEFAULT }),
                         space::horizontal(),
                     ]
                     .spacing(8)
@@ -176,21 +203,37 @@ impl Shell {
                     line = line.push(text(member_count.to_string()).size(12).color(MUTED));
                     let b = button(line)
                         .width(Length::Fill)
-                        .padding(Padding { left: 8.0 + indent, right: 8.0, top: 6.0, bottom: 6.0 })
+                        .padding(Padding {
+                            left: 8.0 + indent,
+                            right: 8.0,
+                            top: 6.0,
+                            bottom: 6.0,
+                        })
                         .on_press(Message::ToggleRoom(id))
                         .style(move |_, status| button::Style {
                             background: Some(
-                                if current { ACTIVE_ROW } else if matches!(status, button::Status::Hovered) { RAISED } else { Color::TRANSPARENT }
+                                if current {
+                                    ACTIVE_ROW
+                                } else if matches!(status, button::Status::Hovered) {
+                                    RAISED
+                                } else {
+                                    Color::TRANSPARENT
+                                }
                                 .into(),
                             ),
                             text_color: TEXT,
-                            border: Border { radius: 6.0.into(), ..Border::default() },
+                            border: Border {
+                                radius: 6.0.into(),
+                                ..Border::default()
+                            },
                             ..button::Style::default()
                         });
                     tree = tree.push(b);
                     y += 34.0;
                 }
-                RowKind::Member { id, role, is_self, .. } => {
+                RowKind::Member {
+                    id, role, is_self, ..
+                } => {
                     let speaking = self.local.speaking.contains(&id);
                     let initial: String = r.label.chars().take(1).collect();
                     let avatar = container(text(initial).size(11).font(BOLD).color(TEXT))
@@ -199,12 +242,18 @@ impl Shell {
                         .center(22)
                         .style(move |_| container::Style {
                             background: Some(rgb(0x3B, 0x4A, 0x63).into()),
-                            border: Border { radius: 11.0.into(), width: if speaking { 2.0 } else { 0.0 }, color: SPEAKING },
+                            border: Border {
+                                radius: 11.0.into(),
+                                width: if speaking { 2.0 } else { 0.0 },
+                                color: SPEAKING,
+                            },
                             ..container::Style::default()
                         });
                     let mut line = row![
                         avatar,
-                        text(r.label.clone()).color(if speaking { Color::WHITE } else { TEXT }).font(if speaking { BOLD } else { Font::DEFAULT }),
+                        text(r.label.clone())
+                            .color(if speaking { Color::WHITE } else { TEXT })
+                            .font(if speaking { BOLD } else { Font::DEFAULT }),
                     ]
                     .spacing(8)
                     .align_y(iced::Alignment::Center);
@@ -226,14 +275,27 @@ impl Shell {
                     let row_y = y;
                     let b = button(line)
                         .width(Length::Fill)
-                        .padding(Padding { left: 30.0 + indent, right: 8.0, top: 3.0, bottom: 3.0 })
+                        .padding(Padding {
+                            left: 30.0 + indent,
+                            right: 8.0,
+                            top: 3.0,
+                            bottom: 3.0,
+                        })
                         .on_press_maybe((!is_self).then_some(Message::Select(id, row_y)))
                         .style(move |_, status| button::Style {
                             background: Some(
-                                if selected || matches!(status, button::Status::Hovered) { RAISED } else { Color::TRANSPARENT }.into(),
+                                if selected || matches!(status, button::Status::Hovered) {
+                                    RAISED
+                                } else {
+                                    Color::TRANSPARENT
+                                }
+                                .into(),
                             ),
                             text_color: TEXT,
-                            border: Border { radius: 6.0.into(), ..Border::default() },
+                            border: Border {
+                                radius: 6.0.into(),
+                                ..Border::default()
+                            },
                             ..button::Style::default()
                         });
                     tree = tree.push(b);
@@ -247,15 +309,25 @@ impl Shell {
             .padding(6)
             .style(fill(SIDEBAR));
 
-        let room = self.snapshot.rooms.iter().find(|r| r.id == self.snapshot.current_room);
+        let room = self
+            .snapshot
+            .rooms
+            .iter()
+            .find(|r| r.id == self.snapshot.current_room);
         let status = match room {
-            Some(r) if model::can_talk(r, self.snapshot.role) => format!("{} people · You can talk", r.members.len()),
+            Some(r) if model::can_talk(r, self.snapshot.role) => {
+                format!("{} people · You can talk", r.members.len())
+            }
             Some(r) => format!("{} people · Listen only", r.members.len()),
             None => String::new(),
         };
         let chat = column(self.local.chat.iter().map(|l| {
             column![
-                row![text(l.author.as_str()).font(BOLD).color(TEXT), text(l.time.as_str()).size(12).color(MUTED)].spacing(8),
+                row![
+                    text(l.author.as_str()).font(BOLD).color(TEXT),
+                    text(l.time.as_str()).size(12).color(MUTED)
+                ]
+                .spacing(8),
                 text(l.text.as_str()).color(TEXT),
             ]
             .spacing(2)
@@ -265,29 +337,61 @@ impl Shell {
         let center = container(
             column![
                 row![
-                    text(model::room_name(&self.snapshot, self.snapshot.current_room)).size(18).font(BOLD).color(TEXT),
+                    text(model::room_name(&self.snapshot, self.snapshot.current_room))
+                        .size(18)
+                        .font(BOLD)
+                        .color(TEXT),
                     text(status).color(SPEAKING),
                 ]
                 .spacing(12)
                 .align_y(iced::Alignment::Center),
                 scrollable(chat).height(Length::Fill).anchor_bottom(),
-                text_input("Message this room", &self.draft).on_input(Message::Draft).on_submit(Message::Send).padding(10),
+                text_input("Message this room", &self.draft)
+                    .on_input(Message::Draft)
+                    .on_submit(Message::Send)
+                    .padding(10),
             ]
             .spacing(12),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(Padding { top: 12.0, bottom: 16.0, left: 20.0, right: 20.0 })
+        .padding(Padding {
+            top: 12.0,
+            bottom: 16.0,
+            left: 20.0,
+            right: 20.0,
+        })
         .style(fill(CENTER));
 
         let call = container(
             row![
-                column![text("Alex").font(BOLD).color(TEXT), text("Voice connected").size(12).color(MUTED)].width(260),
+                column![
+                    text("Alex").font(BOLD).color(TEXT),
+                    text("Voice connected").size(12).color(MUTED)
+                ]
+                .width(260),
                 space::horizontal(),
-                button(text(if self.local.mic_on { "Mic on" } else { "Mic off" })).on_press(Message::ToggleMic).style(button::secondary).padding(10),
-                button(text(if self.local.sound_on { "Sound on" } else { "Sound off" })).on_press(Message::ToggleSound).style(button::secondary).padding(10),
+                button(text(if self.local.mic_on {
+                    "Mic on"
+                } else {
+                    "Mic off"
+                }))
+                .on_press(Message::ToggleMic)
+                .style(button::secondary)
+                .padding(10),
+                button(text(if self.local.sound_on {
+                    "Sound on"
+                } else {
+                    "Sound off"
+                }))
+                .on_press(Message::ToggleSound)
+                .style(button::secondary)
+                .padding(10),
                 text("PTT · Mouse 4").color(ACCENT),
-                button(text("Devices")).on_press(Message::Noop).style(button::secondary).padding(10),
+                button(text("Devices"))
+                    .on_press(Message::Noop)
+                    .style(button::secondary)
+                    .padding(10),
                 space::horizontal(),
                 button(text("Leave room").font(BOLD).color(Color::WHITE))
                     .on_press(Message::Noop)
@@ -295,7 +399,10 @@ impl Shell {
                     .style(|_, _| button::Style {
                         background: Some(DANGER.into()),
                         text_color: Color::WHITE,
-                        border: Border { radius: 10.0.into(), ..Border::default() },
+                        border: Border {
+                            radius: 10.0.into(),
+                            ..Border::default()
+                        },
                         ..button::Style::default()
                     }),
             ]
@@ -307,7 +414,8 @@ impl Shell {
         .center_y(64)
         .style(fill(BAR));
 
-        let base: Element<'_, Message> = column![top, row![sidebar, center].height(Length::Fill), call].into();
+        let base: Element<'_, Message> =
+            column![top, row![sidebar, center].height(Length::Fill), call].into();
 
         let Some(id) = self.local.selected else {
             return base;
@@ -316,30 +424,61 @@ impl Shell {
             return base;
         };
         let mut pop = column![
-            row![text(name).font(BOLD).color(TEXT), space::horizontal(), button(text("Close")).on_press(Message::ClosePopover).style(button::secondary)]
-                .align_y(iced::Alignment::Center),
-            text(format!("Volume for you: {}%", self.local.volume_of(id))).size(13).color(MUTED),
+            row![
+                text(name).font(BOLD).color(TEXT),
+                space::horizontal(),
+                button(text("Close"))
+                    .on_press(Message::ClosePopover)
+                    .style(button::secondary)
+            ]
+            .align_y(iced::Alignment::Center),
+            text(format!("Volume for you: {}%", self.local.volume_of(id)))
+                .size(13)
+                .color(MUTED),
             slider(0..=200u8, self.local.volume_of(id), Message::Volume),
-            checkbox(self.local.locally_muted.contains(&id)).label("Mute for me").on_toggle(Message::LocalMute),
+            checkbox(self.local.locally_muted.contains(&id))
+                .label("Mute for me")
+                .on_toggle(Message::LocalMute),
         ]
         .spacing(10);
         if model::can_moderate(self.snapshot.role, role) {
-            pop = pop.push(button(text("Move to room…")).on_press(Message::Noop).style(button::secondary));
-            pop = pop.push(button(text("Disconnect from server").color(OFF)).on_press(Message::Noop).style(button::secondary));
+            pop = pop.push(
+                button(text("Move to room…"))
+                    .on_press(Message::Noop)
+                    .style(button::secondary),
+            );
+            pop = pop.push(
+                button(text("Disconnect from server").color(OFF))
+                    .on_press(Message::Noop)
+                    .style(button::secondary),
+            );
         }
-        let card = container(pop).width(260).padding(14).style(|_| container::Style {
-            background: Some(RAISED.into()),
-            border: Border { radius: 10.0.into(), width: 1.0, color: rgb(0x34, 0x3C, 0x47) },
-            ..container::Style::default()
+        let card = container(pop)
+            .width(260)
+            .padding(14)
+            .style(|_| container::Style {
+                background: Some(RAISED.into()),
+                border: Border {
+                    radius: 10.0.into(),
+                    width: 1.0,
+                    color: rgb(0x34, 0x3C, 0x47),
+                },
+                ..container::Style::default()
+            });
+        let overlay = container(mouse_area(card).on_press(Message::Noop)).padding(Padding {
+            left: 290.0,
+            top: self.popover_y,
+            ..Padding::ZERO
         });
-        let overlay = container(mouse_area(card).on_press(Message::Noop))
-            .padding(Padding { left: 290.0, top: self.popover_y, ..Padding::ZERO });
         stack![base, overlay].into()
     }
 }
 
 fn fill(color: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style { background: Some(color.into()), ..container::Style::default() }
+    move |_| container::Style {
+        background: Some(color.into()),
+        ..container::Style::default()
+    }
 }
 
 fn main() -> iced::Result {

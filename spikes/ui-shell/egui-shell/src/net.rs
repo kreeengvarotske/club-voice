@@ -16,7 +16,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use club_voice_client::headset::{self, DesktopAudioEvent, VoiceControls};
-use club_voice_client::online::{ChatEvent, OnlineConnection, RoomQuery, RoomUpdate, ServerAddress};
+use club_voice_client::online::{
+    ChatEvent, OnlineConnection, RoomQuery, RoomUpdate, ServerAddress,
+};
 use club_voice_protocol::online::discovery::LOCAL_CERTIFICATE_NAME;
 use club_voice_protocol::online::invite::{self, LocalInvite};
 use club_voice_protocol::online::rooms;
@@ -50,6 +52,7 @@ pub enum Tag {
     Move { name: String, room: model::RoomId },
     Kick { name: String },
     Delete { name: String },
+    CreateTemporary { name: String },
 }
 
 pub enum ControlError {
@@ -63,12 +66,29 @@ pub enum NetEvent {
     Connected,
     /// Could not join. Plain text for the start screen.
     Failed(String),
-    Control { tag: Tag, result: Result<(model::Snapshot, bool), ControlError> },
-    History { room: model::RoomId, lines: Result<Vec<model::ChatLine>, String> },
+    Control {
+        tag: Tag,
+        result: Result<(model::Snapshot, bool), ControlError>,
+    },
+    History {
+        room: model::RoomId,
+        lines: Result<Vec<model::ChatLine>, String>,
+    },
     /// A room chat line from someone else.
-    Chat { author: String, text: String },
-    ChatSent { room: model::RoomId, text: String, saved: bool },
-    ChatRejected { room: model::RoomId, text: String, reason: String },
+    Chat {
+        author: String,
+        text: String,
+    },
+    ChatSent {
+        room: model::RoomId,
+        text: String,
+        saved: bool,
+    },
+    ChatRejected {
+        room: model::RoomId,
+        text: String,
+        reason: String,
+    },
     Playback(String),
     Microphone(Result<Option<String>, String>),
     AudioUnavailable(String),
@@ -158,15 +178,28 @@ impl Session {
                 })
                 .expect("spawn session thread");
         }
-        Self { events, links, voice, stop }
+        Self {
+            events,
+            links,
+            voice,
+            stop,
+        }
     }
 
     pub fn control(&self, tag: Tag, request: Request) -> bool {
-        self.links.lock().unwrap().as_ref().is_some_and(|l| l.queries.control(tag, request))
+        self.links
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|l| l.queries.control(tag, request))
     }
 
     pub fn history(&self, room: model::RoomId) -> bool {
-        self.links.lock().unwrap().as_ref().is_some_and(|l| l.queries.tx.try_send(RoomQuery::History(room)).is_ok())
+        self.links
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|l| l.queries.tx.try_send(RoomQuery::History(room)).is_ok())
     }
 
     /// Room chat. With `confirmed` (the server said `room_chat_submission`)
@@ -174,9 +207,14 @@ impl Session {
     /// the older broadcast path with no acknowledgement.
     pub fn chat(&self, room: model::RoomId, text: String, confirmed: bool) -> bool {
         let links = self.links.lock().unwrap();
-        let Some(l) = links.as_ref() else { return false };
+        let Some(l) = links.as_ref() else {
+            return false;
+        };
         if confirmed {
-            l.queries.tx.try_send(RoomQuery::Chat { room, text }).is_ok()
+            l.queries
+                .tx
+                .try_send(RoomQuery::Chat { room, text })
+                .is_ok()
         } else {
             l.legacy_chat.try_send(text).is_ok()
         }
@@ -236,8 +274,14 @@ fn run(
             let key = server_key(LOCAL_CERTIFICATE_NAME, &certificate);
             // The TLS handshake checks the certificate before the password
             // is sent on the admission stream.
-            OnlineConnection::join_private(&target, LOCAL_CERTIFICATE_NAME, certificate, &form.name, &form.password)
-                .map(|s| (s, key))
+            OnlineConnection::join_private(
+                &target,
+                LOCAL_CERTIFICATE_NAME,
+                certificate,
+                &form.name,
+                &form.password,
+            )
+            .map(|s| (s, key))
         }
         None => {
             let endpoint = format!("{}:{}", target.host(), target.port());
@@ -252,13 +296,20 @@ fn run(
     }
     let (legacy_chat, mut chat) = socket.start_chat();
     let (tx, mut updates) = socket.start_room_queries();
-    let queries = Arc::new(Queries { tx, tags: Mutex::new(VecDeque::new()), refresh: Mutex::new((false, false)) });
+    let queries = Arc::new(Queries {
+        tx,
+        tags: Mutex::new(VecDeque::new()),
+        refresh: Mutex::new((false, false)),
+    });
     // A per-server identity keeps your role on this server across visits.
     match credential(&key) {
         Ok(credential) => queries.control(Tag::Identify, Request::Identify { credential }),
         Err(_) => queries.control(Tag::Refresh, Request::List),
     };
-    *links.lock().unwrap() = Some(Links { queries: queries.clone(), legacy_chat });
+    *links.lock().unwrap() = Some(Links {
+        queries: queries.clone(),
+        legacy_chat,
+    });
     events.send(NetEvent::Connected);
 
     let chat_thread = {
@@ -266,7 +317,10 @@ fn run(
         thread::spawn(move || {
             while let Some(event) = chat.blocking_recv() {
                 match event {
-                    ChatEvent::Message { sender, text } => events.send(NetEvent::Chat { author: sender, text }),
+                    ChatEvent::Message { sender, text } => events.send(NetEvent::Chat {
+                        author: sender,
+                        text,
+                    }),
                     ChatEvent::SendFailed => events.send(NetEvent::ChatRejected {
                         room: u32::MAX,
                         text: String::new(),
@@ -283,7 +337,12 @@ fn run(
             while let Some(update) = updates.blocking_recv() {
                 match update {
                     RoomUpdate::Control(result) => {
-                        let tag = queries.tags.lock().unwrap().pop_front().unwrap_or(Tag::Refresh);
+                        let tag = queries
+                            .tags
+                            .lock()
+                            .unwrap()
+                            .pop_front()
+                            .unwrap_or(Tag::Refresh);
                         let result = match result {
                             Ok(Ok(snapshot)) => {
                                 voice.advance_room_epoch(snapshot.voice_epoch);
@@ -307,29 +366,49 @@ fn run(
                         let lines = match result {
                             Ok(Ok(lines)) => Ok(lines
                                 .into_iter()
-                                .map(|l| model::ChatLine { author: l.sender, time: clock(l.unix_ms), text: l.text })
+                                .map(|l| model::ChatLine {
+                                    author: l.sender,
+                                    time: clock(l.unix_ms),
+                                    text: l.text,
+                                })
                                 .collect()),
-                            Ok(Err(HistoryError::NotInRoom)) => Err("History is only available in your current room.".into()),
-                            Ok(Err(HistoryError::Unavailable)) => Err("This room keeps no history.".into()),
+                            Ok(Err(HistoryError::NotInRoom)) => {
+                                Err("History is only available in your current room.".into())
+                            }
+                            Ok(Err(HistoryError::Unavailable)) => {
+                                Err("This room keeps no history.".into())
+                            }
                             Err(error) => Err(error.to_string()),
                         };
                         events.send(NetEvent::History { room, lines });
                     }
                     RoomUpdate::Chat { room, text, reply } => events.send(match reply {
-                        Ok(ChatSubmitReply::Accepted) => NetEvent::ChatSent { room, text, saved: true },
-                        Ok(ChatSubmitReply::HistoryUnavailable) => NetEvent::ChatSent { room, text, saved: false },
+                        Ok(ChatSubmitReply::Accepted) => NetEvent::ChatSent {
+                            room,
+                            text,
+                            saved: true,
+                        },
+                        Ok(ChatSubmitReply::HistoryUnavailable) => NetEvent::ChatSent {
+                            room,
+                            text,
+                            saved: false,
+                        },
                         Ok(ChatSubmitReply::RoomUnavailable) => NetEvent::ChatRejected {
                             room,
                             text,
                             reason: "The room changed or is gone. The message was not sent.".into(),
                         },
-                        Ok(ChatSubmitReply::InvalidMessage) => {
-                            NetEvent::ChatRejected { room, text, reason: "The server refused this message.".into() }
-                        }
+                        Ok(ChatSubmitReply::InvalidMessage) => NetEvent::ChatRejected {
+                            room,
+                            text,
+                            reason: "The server refused this message.".into(),
+                        },
                         Err(_) => NetEvent::ChatRejected {
                             room,
                             text,
-                            reason: "Delivery was not confirmed. Check the chat before sending again.".into(),
+                            reason:
+                                "Delivery was not confirmed. Check the chat before sending again."
+                                    .into(),
                         },
                     }),
                 }
@@ -339,12 +418,19 @@ fn run(
 
     let devices = [devices[0].as_deref(), devices[1].as_deref()];
     let audio_events = events.clone();
-    let result = match headset::run_online_desktop_audio(&socket, stream, voice, voice_done, devices, |audio| {
-        audio_events.send(match audio {
-            DesktopAudioEvent::Playback(output) => NetEvent::Playback(output),
-            DesktopAudioEvent::Microphone(result) => NetEvent::Microphone(result),
-        })
-    }) {
+    let result = match headset::run_online_desktop_audio(
+        &socket,
+        stream,
+        voice,
+        voice_done,
+        devices,
+        |audio| {
+            audio_events.send(match audio {
+                DesktopAudioEvent::Playback(output) => NetEvent::Playback(output),
+                DesktopAudioEvent::Microphone(result) => NetEvent::Microphone(result),
+            })
+        },
+    ) {
         Ok(()) => Ok(()),
         Err(error) => {
             events.send(NetEvent::AudioUnavailable(error.to_string()));
@@ -357,18 +443,24 @@ fn run(
     drop(socket);
     let _ = chat_thread.join();
     let _ = room_thread.join();
-    result.and(departed).map_err(|e| Stage::Session(session_text(e.as_ref())))
+    result
+        .and(departed)
+        .map_err(|e| Stage::Session(session_text(e.as_ref())))
 }
 
 /// Our model reads the same JSON the server sends, so convert through it.
 fn convert(snapshot: &rooms::Snapshot) -> Result<(model::Snapshot, bool), String> {
     let bytes = rooms::encode(snapshot).map_err(|e| e.to_string())?;
-    let parsed = serde_json::from_slice(&bytes).map_err(|e| format!("Unreadable room list: {e}"))?;
+    let parsed =
+        serde_json::from_slice(&bytes).map_err(|e| format!("Unreadable room list: {e}"))?;
     Ok((parsed, snapshot.room_chat_submission))
 }
 
 fn code_name(error: &rooms::Error) -> String {
-    serde_json::to_value(error).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| format!("{error:?}"))
+    serde_json::to_value(error)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{error:?}"))
 }
 
 /// Plain text for a failed join. Never echoes the password.
@@ -381,7 +473,8 @@ fn admission_text(error: &(dyn std::error::Error + 'static)) -> String {
         return "The server is full. Try again later.".into();
     }
     if text.contains("invalid display name") {
-        return "Check your name (up to 48 bytes) and the server password (16 to 128 characters).".into();
+        return "Check your name (up to 48 bytes) and the server password (16 to 128 characters)."
+            .into();
     }
     let certificate = error.downcast_ref::<quinn::ConnectionError>().is_some_and(|e| {
         matches!(e, quinn::ConnectionError::TransportError(t) if matches!(u64::from(t.code), 0x12a | 0x130))
@@ -408,10 +501,14 @@ fn session_text(error: &(dyn std::error::Error + 'static)) -> String {
 /// Read a certificate or a `.cvjoin` invitation. An invitation also gives
 /// the address.
 pub fn read_certificate(path: &Path) -> Result<(Vec<u8>, Option<String>), String> {
-    let invite_ext = path.extension().is_some_and(|e| e.eq_ignore_ascii_case(invite::EXTENSION));
+    let invite_ext = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(invite::EXTENSION));
     let file = fs::File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
     if invite_ext {
-        let (address, certificate) = LocalInvite::read(file).map_err(|e| format!("Not a valid invitation: {e}"))?.into_parts();
+        let (address, certificate) = LocalInvite::read(file)
+            .map_err(|e| format!("Not a valid invitation: {e}"))?
+            .into_parts();
         return Ok((certificate, Some(address.to_string())));
     }
     let bytes = fs::read(path).map_err(|e| format!("Could not read the file: {e}"))?;
@@ -428,7 +525,11 @@ fn clock(unix_ms: u64) -> String {
 }
 
 pub fn now_clock() -> String {
-    clock(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64))
+    clock(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
+    )
 }
 
 // ---- per-server identity ---------------------------------------------
@@ -444,7 +545,10 @@ fn server_key(name: &str, certificate: &[u8]) -> String {
 }
 
 fn credential(server: &str) -> io::Result<String> {
-    let dir = data_directory().ok_or_else(|| io::Error::other("no data directory"))?.join("Club Voice").join("identities");
+    let dir = data_directory()
+        .ok_or_else(|| io::Error::other("no data directory"))?
+        .join("Club Voice")
+        .join("identities");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{server}.key"));
     match fs::read_to_string(&path) {
@@ -453,9 +557,15 @@ fn credential(server: &str) -> io::Result<String> {
         Err(e) => return Err(e),
     }
     let mut random = [0u8; 32];
-    SystemRandom::new().fill(&mut random).map_err(|_| io::Error::other("no randomness"))?;
+    SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| io::Error::other("no randomness"))?;
     let credential = hex(&random);
-    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
         Ok(mut file) => {
             io::Write::write_all(&mut file, credential.as_bytes())?;
             file.sync_all()?;
@@ -466,7 +576,7 @@ fn credential(server: &str) -> io::Result<String> {
     }
 }
 
-fn data_directory() -> Option<PathBuf> {
+pub(crate) fn data_directory() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     return std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
@@ -482,7 +592,10 @@ fn validate(existing: String) -> io::Result<String> {
     if existing.len() == 64 && existing.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(existing)
     } else {
-        Err(io::Error::new(io::ErrorKind::InvalidData, "invalid saved identity"))
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid saved identity",
+        ))
     }
 }
 
@@ -499,7 +612,9 @@ fn hex(bytes: &[u8]) -> String {
 pub type DeviceLists = (Vec<String>, Vec<String>);
 
 pub fn list_devices() -> Result<DeviceLists, String> {
-    club_voice_client::devices::enumerate().map(|d| (d.inputs, d.outputs)).map_err(|e| e.to_string())
+    club_voice_client::devices::enumerate()
+        .map(|d| (d.inputs, d.outputs))
+        .map_err(|e| e.to_string())
 }
 
 /// Server password limits from the contract, for the start form.
@@ -518,7 +633,10 @@ mod tests {
     #[test]
     fn server_key_matches_reference_layout() {
         // name, NUL, certificate bytes; lower-cased name.
-        assert_eq!(server_key("Club-Voice.TEST", b"x"), server_key("club-voice.test", b"x"));
+        assert_eq!(
+            server_key("Club-Voice.TEST", b"x"),
+            server_key("club-voice.test", b"x")
+        );
         assert_ne!(server_key("hosted", b"a:1"), server_key("hosted", b"a:2"));
         assert_eq!(server_key("a", b"").len(), 64);
     }
@@ -547,16 +665,31 @@ mod tests {
 
     fn snapshot(s: &Session, what: &str) -> (Tag, model::Snapshot, bool) {
         wait(s, what, |e| match e {
-            NetEvent::Control { tag, result: Ok((snap, confirmed)) } => Some((tag, snap, confirmed)),
-            NetEvent::Control { tag, result: Err(ControlError::Code(c)) } if tag != Tag::Identify => panic!("{what}: {tag:?} {c}"),
+            NetEvent::Control {
+                tag,
+                result: Ok((snap, confirmed)),
+            } => Some((tag, snap, confirmed)),
+            NetEvent::Control {
+                tag,
+                result: Err(ControlError::Code(c)),
+            } if tag != Tag::Identify => panic!("{what}: {tag:?} {c}"),
             _ => None,
         })
     }
 
     /// Join `room` and wait for that reply (refreshes may arrive first).
     fn join(s: &Session, room: u32, password: &str) -> model::Snapshot {
-        let tag = Tag::Join { room, listener: false };
-        assert!(s.control(tag.clone(), Request::Join { room, password: password.into() }));
+        let tag = Tag::Join {
+            room,
+            listener: false,
+        };
+        assert!(s.control(
+            tag.clone(),
+            Request::Join {
+                room,
+                password: password.into()
+            }
+        ));
         loop {
             let (t, snap, _) = snapshot(s, "join reply");
             if t == tag {
@@ -568,8 +701,15 @@ mod tests {
 
     fn code(s: &Session, what: &str) -> String {
         wait(s, what, |e| match e {
-            NetEvent::Control { tag, result: Err(ControlError::Code(c)) } if tag != Tag::Identify => Some(c),
-            NetEvent::Control { result: Ok(_), tag } if tag != Tag::Refresh && tag != Tag::Identify => panic!("{what}: unexpected success"),
+            NetEvent::Control {
+                tag,
+                result: Err(ControlError::Code(c)),
+            } if tag != Tag::Identify => Some(c),
+            NetEvent::Control { result: Ok(_), tag }
+                if tag != Tag::Refresh && tag != Tag::Identify =>
+            {
+                panic!("{what}: unexpected success")
+            }
             _ => None,
         })
     }
@@ -610,19 +750,31 @@ mod tests {
 
         // 2. Sign in: both land in the Lobby.
         let ada = connect("Ada", &password);
-        wait(&ada, "Ada connected", |e| matches!(e, NetEvent::Connected).then_some(()));
+        wait(&ada, "Ada connected", |e| {
+            matches!(e, NetEvent::Connected).then_some(())
+        });
         let (_, snap, confirmed) = snapshot(&ada, "Ada first rooms");
         assert_eq!(snap.current_room, 0);
         let ada_id = snap.member_id;
         let lin = connect("Lin", &password);
-        wait(&lin, "Lin connected", |e| matches!(e, NetEvent::Connected).then_some(()));
+        wait(&lin, "Lin connected", |e| {
+            matches!(e, NetEvent::Connected).then_some(())
+        });
         let (_, snap, _) = snapshot(&lin, "Lin first rooms");
         assert_eq!(snap.current_room, 0);
 
         // 3. Team A: chat reaches the other side, the sender gets the ack.
         join(&ada, 1, "");
         let snap = join(&lin, 1, "");
-        assert!(snap.rooms.iter().find(|r| r.id == 1).unwrap().members.iter().any(|m| m.id == ada_id));
+        assert!(
+            snap.rooms
+                .iter()
+                .find(|r| r.id == 1)
+                .unwrap()
+                .members
+                .iter()
+                .any(|m| m.id == ada_id)
+        );
         assert!(ada.chat(1, "hello Team A".into(), confirmed));
         if confirmed {
             let (room, text) = wait(&ada, "ack", |e| match e {
@@ -641,26 +793,44 @@ mod tests {
         // 4. Lin moves to Team B: rooms stay separate, and Ada sees the move.
         join(&lin, 2, "");
         wait(&ada, "Ada sees the move", |e| match e {
-            NetEvent::Control { tag: Tag::Refresh, result: Ok((s, _)) } => {
-                s.rooms.iter().find(|r| r.id == 2).is_some_and(|r| r.members.iter().any(|m| m.name == "Lin")).then_some(())
-            }
+            NetEvent::Control {
+                tag: Tag::Refresh,
+                result: Ok((s, _)),
+            } => s
+                .rooms
+                .iter()
+                .find(|r| r.id == 2)
+                .is_some_and(|r| r.members.iter().any(|m| m.name == "Lin"))
+                .then_some(()),
             _ => None,
         });
         assert!(ada.chat(1, "only Team A".into(), confirmed));
         if confirmed {
-            wait(&ada, "second ack", |e| matches!(e, NetEvent::ChatSent { .. }).then_some(()));
+            wait(&ada, "second ack", |e| {
+                matches!(e, NetEvent::ChatSent { .. }).then_some(())
+            });
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
         while let Ok(e) = lin.events.try_recv() {
-            assert!(!matches!(e, NetEvent::Chat { .. }), "Team A chat leaked into Team B");
+            assert!(
+                !matches!(e, NetEvent::Chat { .. }),
+                "Team A chat leaked into Team B"
+            );
         }
 
         // 5. Locked room: the owner creates one; wrong then right password.
         let owner = secret("CV_TEST_OWNER_FILE");
-        assert!(ada.control(Tag::Refresh, Request::AuthenticateOwner { credential: owner }));
+        assert!(ada.control(
+            Tag::Refresh,
+            Request::AuthenticateOwner { credential: owner }
+        ));
         let (_, snap, _) = snapshot(&ada, "owner auth");
         let room_pw = "locked-room-test-1234".to_string();
-        let existing = snap.rooms.iter().find(|r| r.name == "Locked test").map(|r| r.id);
+        let existing = snap
+            .rooms
+            .iter()
+            .find(|r| r.name == "Locked test")
+            .map(|r| r.id);
         let locked = match existing {
             Some(id) => id,
             None => {
@@ -672,10 +842,23 @@ mod tests {
                 };
                 assert!(ada.control(Tag::Refresh, create));
                 let (_, snap, _) = snapshot(&ada, "room created");
-                snap.rooms.iter().find(|r| r.name == "Locked test").expect("created").id
+                snap.rooms
+                    .iter()
+                    .find(|r| r.name == "Locked test")
+                    .expect("created")
+                    .id
             }
         };
-        assert!(lin.control(Tag::Join { room: locked, listener: false }, Request::Join { room: locked, password: "wrong-password-0000".into() }));
+        assert!(lin.control(
+            Tag::Join {
+                room: locked,
+                listener: false
+            },
+            Request::Join {
+                room: locked,
+                password: "wrong-password-0000".into()
+            }
+        ));
         assert_eq!(code(&lin, "wrong room password"), "wrong_password");
         join(&lin, locked, &room_pw);
 
@@ -687,7 +870,9 @@ mod tests {
         // 7. Leave and reconnect: Team A history is still there.
         drop(ada);
         let ada = connect("Ada", &password);
-        wait(&ada, "Ada back", |e| matches!(e, NetEvent::Connected).then_some(()));
+        wait(&ada, "Ada back", |e| {
+            matches!(e, NetEvent::Connected).then_some(())
+        });
         snapshot(&ada, "Ada rooms again");
         join(&ada, 1, "");
         assert!(ada.history(1));
@@ -696,13 +881,23 @@ mod tests {
             _ => None,
         })
         .expect("history");
-        assert!(lines.iter().any(|l| l.text == "hello Team A"), "history: {}", lines.len());
-        eprintln!("scenario passed; chat confirmed by server: {confirmed}; history lines: {}", lines.len());
+        assert!(
+            lines.iter().any(|l| l.text == "hello Team A"),
+            "history: {}",
+            lines.len()
+        );
+        eprintln!(
+            "scenario passed; chat confirmed by server: {confirmed}; history lines: {}",
+            lines.len()
+        );
     }
 
     #[test]
     fn error_codes_are_snake_case() {
         assert_eq!(code_name(&rooms::Error::WrongPassword), "wrong_password");
-        assert_eq!(code_name(&rooms::Error::RoomHasChildren), "room_has_children");
+        assert_eq!(
+            code_name(&rooms::Error::RoomHasChildren),
+            "room_has_children"
+        );
     }
 }
