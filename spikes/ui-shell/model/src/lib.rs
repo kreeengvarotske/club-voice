@@ -105,6 +105,14 @@ pub fn can_moderate(viewer: Role, target: Role) -> bool {
     }
 }
 
+/// The v5 server keeps three built-in rooms that nobody can delete: Lobby,
+/// Team A and Team B. In the contract example and the demo they are ids 0-2.
+pub const BUILTIN_ROOMS: [RoomId; 3] = [0, 1, 2];
+
+pub fn is_builtin_room(id: RoomId) -> bool {
+    BUILTIN_ROOMS.contains(&id)
+}
+
 pub fn can_enter(room: &Room, viewer: Role) -> bool {
     !room.access.manager_entry || viewer.manages_rooms()
 }
@@ -496,7 +504,7 @@ impl MockServer {
         if self.snapshot.rooms.iter().any(|c| c.parent == Some(room)) {
             return Err("room_has_children");
         }
-        if !r.members.is_empty() || room == 0 {
+        if !r.members.is_empty() || is_builtin_room(room) {
             return Err("permission_denied");
         }
         self.snapshot.rooms.retain(|r| r.id != room);
@@ -922,5 +930,14 @@ mod tests {
         assert!(dm.open.is_empty());
         assert_eq!(dm.lines(7).len(), CHAT_HISTORY_LIMIT, "closing a tab keeps the history");
         assert!(dm.lines(8).is_empty());
+    }
+    #[test]
+    fn builtin_rooms_cannot_be_deleted() {
+        let mut server = MockServer::demo(Role::Owner);
+        for id in BUILTIN_ROOMS {
+            assert!(server.delete_room(id).is_err(), "room {id} must stay");
+        }
+        // A non-built-in empty room with no subrooms can go.
+        assert_eq!(server.delete_room(3), Ok(()));
     }
 }

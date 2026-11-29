@@ -7,6 +7,7 @@
 // No console window for testers; redirected stdout still receives the report.
 #![windows_subsystem = "windows"]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use cv_ui_model as model;
@@ -97,7 +98,9 @@ struct ShellApp {
     server: MockServer,
     local: LocalState,
     stats: model::FrameStats,
-    draft: String,
+    /// Unsent room chat text, kept per room so it never follows you into
+    /// another room. Cleared when the line is sent.
+    room_drafts: BTreeMap<RoomId, String>,
     popover: Option<Popover>,
     popover_frame: u64,
     password: Option<PasswordPrompt>,
@@ -122,7 +125,8 @@ struct ShellApp {
     /// room chat.
     dms: DirectMessages,
     chat_tab: Option<MemberId>,
-    dm_draft: String,
+    /// Unsent private text, kept per recipient.
+    dm_drafts: BTreeMap<MemberId, String>,
     /// Demo only: canned answers delivered after a short delay.
     replies: Vec<(Duration, MemberId)>,
     reply_no: usize,
@@ -138,7 +142,7 @@ impl ShellApp {
         server.snapshot = model::empty_snapshot();
         let mut app = Self {
             stats: model::FrameStats::new("egui", options.scenario),
-            draft: String::new(),
+            room_drafts: BTreeMap::new(),
             popover: None,
             popover_frame: 0,
             password: None,
@@ -159,7 +163,7 @@ impl ShellApp {
             nickname: String::new(),
             dms: DirectMessages::default(),
             chat_tab: None,
-            dm_draft: String::new(),
+            dm_drafts: BTreeMap::new(),
             replies: Vec::new(),
             reply_no: 0,
             member_filter: String::new(),
@@ -189,10 +193,16 @@ impl ShellApp {
         self.last_tick = u64::MAX;
     }
 
+    fn room_allows_talk(&self) -> bool {
+        let snap = self.snap();
+        snap.rooms.iter().find(|r| r.id == snap.current_room).is_some_and(|r| model::can_talk(r, snap.role))
+    }
+
     fn reset_conversations(&mut self) {
         self.dms = DirectMessages::default();
         self.chat_tab = None;
-        self.dm_draft.clear();
+        self.dm_drafts.clear();
+        self.room_drafts.clear();
         self.replies.clear();
         self.member_filter.clear();
     }
@@ -625,12 +635,12 @@ impl ShellApp {
             ui.heading(model::room_name(self.snap(), self.snap().current_room));
             if let Some(room) = &room {
                 ui.label(RichText::new(people(room.members.len())).color(MUTED));
-                if self.listener {
-                    ui.label(RichText::new("Listening").color(MUTED));
-                } else if model::can_talk(room, self.snap().role) {
-                    ui.label(RichText::new("You can talk").color(SPEAKING));
-                } else {
+                if !model::can_talk(room, self.snap().role) {
                     ui.label(RichText::new("Listen only").color(MUTED));
+                } else if self.listener {
+                    ui.label(RichText::new("Listening").color(MUTED));
+                } else {
+                    ui.label(RichText::new("You can talk").color(SPEAKING));
                 }
             }
         });
@@ -654,12 +664,11 @@ impl ShellApp {
                     ui.add_space(8.0);
                 }
             });
-        let resp = ui.add_sized(
-            [ui.available_width(), 36.0],
-            egui::TextEdit::singleline(&mut self.draft).hint_text("Message this room"),
-        );
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.draft.trim().is_empty() {
-            let text = std::mem::take(&mut self.draft);
+        let current = self.snap().current_room;
+        let draft = self.room_drafts.entry(current).or_default();
+        let resp = ui.add_sized([ui.available_width(), 36.0], egui::TextEdit::singleline(draft).hint_text("Message this room"));
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !draft.trim().is_empty() {
+            let text = std::mem::take(draft);
             self.local.push_chat(model::ChatLine { author: self.my_name(), time: "now".into(), text });
             resp.request_focus();
         }
@@ -756,9 +765,10 @@ impl ShellApp {
             Some((n, _)) => format!("Message {n}"),
             None => "They left the server. You cannot message them now.".to_string(),
         };
-        let resp = ui.add_enabled(online, egui::TextEdit::singleline(&mut self.dm_draft).hint_text(hint).desired_width(f32::INFINITY).min_size(Vec2::new(0.0, 36.0)));
-        if online && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.dm_draft.trim().is_empty() {
-            let text = std::mem::take(&mut self.dm_draft);
+        let draft = self.dm_drafts.entry(id).or_default();
+        let resp = ui.add_enabled(online, egui::TextEdit::singleline(draft).hint_text(hint).desired_width(f32::INFINITY).min_size(Vec2::new(0.0, 36.0)));
+        if online && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !draft.trim().is_empty() {
+            let text = std::mem::take(draft);
             self.send_dm(id, text);
             resp.request_focus();
         }
@@ -845,17 +855,39 @@ impl ShellApp {
             ui.horizontal_centered(|ui| {
                 let me = if self.demo { self.my_name() } else { "You".to_string() };
                 ui.label(RichText::new(me).strong());
-                let status = match (self.connected && self.demo, self.listener) {
-                    (false, _) => "Not connected",
-                    (true, true) => "Listening",
-                    (true, false) => "Voice connected",
+                // One source of truth for talking: the room's voice rule, then
+                // listener mode, then the mic switch.
+                let room_allows = self.room_allows_talk();
+                let status = if !(self.connected && self.demo) {
+                    "Not connected"
+                } else if !room_allows {
+                    "Listen only"
+                } else if self.listener {
+                    "Listening"
+                } else {
+                    "Voice connected"
                 };
                 ui.label(RichText::new(status).small().color(MUTED));
                 ui.add_space(24.0);
-                let mic = if self.local.mic_on { "Mic on" } else { "Mic off" };
-                let mic_color = if self.local.mic_on { TEXT } else { OFF };
-                if ui.add(egui::Button::new(RichText::new(mic).color(mic_color)).min_size(Vec2::new(80.0, 36.0))).clicked() {
-                    self.local.mic_on = !self.local.mic_on;
+                let talking = room_allows && !self.listener && self.local.mic_on;
+                let mic = if talking { "Mic on" } else { "Mic off" };
+                let mic_color = if talking { TEXT } else { OFF };
+                let button = egui::Button::new(RichText::new(mic).color(mic_color)).min_size(Vec2::new(80.0, 36.0));
+                let resp = ui
+                    .add_enabled(room_allows, button)
+                    .on_disabled_hover_text("Only room managers can talk in this room");
+                let resp = if self.listener {
+                    resp.on_hover_text("You joined as listener. Turning the mic on makes you a speaker.")
+                } else {
+                    resp
+                };
+                if resp.clicked() {
+                    if self.listener {
+                        self.listener = false;
+                        self.local.mic_on = true;
+                    } else {
+                        self.local.mic_on = !self.local.mic_on;
+                    }
                 }
                 let sound = if self.local.sound_on { "Sound on" } else { "Sound off" };
                 let sound_color = if self.local.sound_on { TEXT } else { OFF };
@@ -1059,8 +1091,8 @@ impl ShellApp {
         let _ = menu_item(ui, "Change password...", None, Some(NOT_IN_BUILD), false);
         let delete_blocked = if viewer != Role::Owner {
             Some("Only the owner can delete rooms")
-        } else if id == LOBBY {
-            Some("The Lobby cannot be deleted")
+        } else if model::is_builtin_room(id) {
+            Some("Built-in room: Lobby, Team A and Team B always stay")
         } else if self.snap().rooms.iter().any(|r| r.parent == Some(id)) {
             Some("Delete its subrooms first")
         } else if !room.members.is_empty() {
