@@ -511,6 +511,11 @@ pub const DEMO_SNAPSHOT: &str = include_str!("../../fixtures/club-demo.json");
 /// The exact example from the v5 contract.
 pub const CONTRACT_EXAMPLE: &str = include_str!("../../fixtures/v5-contract-example.json");
 
+/// What the client shows before it is connected anywhere: no rooms, nobody.
+pub fn empty_snapshot() -> Snapshot {
+    Snapshot { current_room: 0, member_id: 0, role: Role::Member, voice_epoch: 0, rooms: Vec::new() }
+}
+
 pub fn demo_snapshot() -> Snapshot {
     match parse_reply(DEMO_SNAPSHOT) {
         Ok(Reply::Ok(s)) => s,
@@ -547,6 +552,9 @@ pub struct Options {
     pub exit_after: Option<Duration>,
     /// Viewer role in the demo, to see which menu items each role gets.
     pub role: Role,
+    /// Open the demo club right away instead of the start screen. The
+    /// measurement scripts pass it so every run shows the same window.
+    pub demo: bool,
 }
 
 impl Options {
@@ -554,6 +562,7 @@ impl Options {
         let mut scenario = Scenario::Idle;
         let mut exit_after = None;
         let mut role = Role::Moderator;
+        let mut demo = false;
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             match a.as_str() {
@@ -578,6 +587,7 @@ impl Options {
                         other => panic!("unknown role {other:?}; use member, moderator, manager or owner"),
                     }
                 }
+                "--demo" => demo = true,
                 other => panic!("unknown argument {other}"),
             }
         }
@@ -585,6 +595,7 @@ impl Options {
             scenario,
             exit_after,
             role,
+            demo,
         }
     }
 }

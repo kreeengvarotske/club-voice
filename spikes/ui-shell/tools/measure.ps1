@@ -53,7 +53,7 @@ function Measure-One([string]$Toolkit, [string]$Scenario, [int]$Run) {
     # The app must outlive the sampling window, or CPU and memory read as zero.
     $exitAfter = $Warmup + $Seconds + 15
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $p = Start-Process -FilePath $exe -ArgumentList "--scenario $mode --exit-after $exitAfter" `
+    $p = Start-Process -FilePath $exe -ArgumentList "--demo --scenario $mode --exit-after $exitAfter" `
         -RedirectStandardOutput $stdout -PassThru
     while ($p.MainWindowHandle -eq 0 -and -not $p.HasExited -and $sw.ElapsedMilliseconds -lt 15000) {
         Start-Sleep -Milliseconds 10

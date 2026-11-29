@@ -48,8 +48,17 @@ for the v5 server in `model` that applies the contract's permission rules and
 returns its error codes. Nothing leaves the process.
 
 ```
-cv-shell-egui.exe [--role member|moderator|manager|owner]   # default: moderator
+cv-shell-egui.exe [--demo] [--role member|moderator|manager|owner]   # default role: moderator
 ```
+
+The egui shell starts empty: no rooms and nobody in them, with a start
+screen that asks for a server address and a name, and offers **Open demo**
+with a role picker. Connect stays disabled until the v5 client connection
+is in the repository. The demo fills the window with the made-up club;
+**Exit demo** in the server menu returns to the empty start state.
+`--demo` skips the start screen; `tools/measure.ps1` and
+`tools/diag-egui-repaint.ps1` pass it so every run measures the same
+window. The Slint and iced shells accept and ignore it.
 
 - Participant menu (click or right-click a name): volume for you only with
   Reset to 100%, "Don't hear NAME", and for moderators Move to room and

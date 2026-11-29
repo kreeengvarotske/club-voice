@@ -2,8 +2,8 @@ Club Voice - test interface with menus (egui), Windows x64
 Source: branch BRANCH_PLACEHOLDER, commit SHA_PLACEHOLDER, spikes/ui-shell
 
 What this is
-  The Club Voice main window with its menus, built with egui. It shows
-  FAKE data only and talks to a fake server inside the program.
+  The Club Voice main window with its menus, built with egui. The demo
+  shows FAKE data only and talks to a fake server inside the program.
   No network, no audio, the microphone is never opened. Nothing is installed.
 
 How to run
@@ -11,11 +11,10 @@ How to run
   2. Double-click cv-shell-egui.exe.
      Windows SmartScreen may warn because the file is unsigned:
      "More info" -> "Run anyway".
-  To see the menus of another role, run from cmd:
-     cv-shell-egui.exe --role member
-     cv-shell-egui.exe --role manager
-     cv-shell-egui.exe --role owner
-  Without --role you are a moderator.
+  3. The app starts empty, with no rooms and no people. Connecting to a
+     real server is not in this build yet. To look around, pick a role
+     under "See the demo as" and press "Open demo".
+  To leave the demo: server name at the top -> "Exit demo".
 
 What to try
   - Click or right-click a participant: volume for you, "Don't hear",

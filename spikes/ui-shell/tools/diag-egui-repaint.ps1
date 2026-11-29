@@ -8,7 +8,7 @@ Add-Type -Namespace CvDiag -Name Win -MemberDefinition @"
 foreach ($mode in "idle", "minimized") {
     $err = Join-Path $PSScriptRoot "egui-repaint-$mode.log"
     $env:CV_DEBUG_REPAINT = "1"
-    $p = Start-Process -FilePath $Exe -ArgumentList "--exit-after $($Seconds + 5)" -RedirectStandardError $err `
+    $p = Start-Process -FilePath $Exe -ArgumentList "--demo --exit-after $($Seconds + 5)" -RedirectStandardError $err `
         -RedirectStandardOutput (Join-Path $env:TEMP "egui-diag-$mode.out") -PassThru
     while ($p.MainWindowHandle -eq 0 -and -not $p.HasExited) { Start-Sleep -Milliseconds 20; $p.Refresh() }
     Start-Sleep -Seconds 3

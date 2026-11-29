@@ -84,6 +84,7 @@ enum Action {
     Disconnect,
     Reconnect,
     CopyInvite,
+    ExitDemo,
 }
 
 struct ShellApp {
@@ -106,20 +107,20 @@ struct ShellApp {
     frame_no: u64,
     last_tick: u64,
     debug_repaint: bool,
+    /// Showing the made-up club. Off at launch unless `--demo` is given:
+    /// the app starts empty, with the start screen in the middle.
+    demo: bool,
+    demo_role: Role,
+    address: String,
+    nickname: String,
 }
 
 impl ShellApp {
     fn new(options: Options) -> Self {
-        let server = MockServer::demo(options.role);
-        let mut local = LocalState::default();
-        for line in model::demo_chat() {
-            local.push_chat(line);
-        }
-        Self {
+        let mut server = MockServer::demo(options.role);
+        server.snapshot = model::empty_snapshot();
+        let mut app = Self {
             stats: model::FrameStats::new("egui", options.scenario),
-            options,
-            server,
-            local,
             draft: String::new(),
             popover: None,
             popover_frame: 0,
@@ -135,7 +136,42 @@ impl ShellApp {
             frame_no: 0,
             last_tick: u64::MAX,
             debug_repaint: std::env::var_os("CV_DEBUG_REPAINT").is_some(),
+            demo: false,
+            demo_role: options.role,
+            address: String::new(),
+            nickname: String::new(),
+            options,
+            server,
+            local: LocalState::default(),
+        };
+        if app.options.demo {
+            app.enter_demo();
         }
+        app
+    }
+
+    /// Fill the window with the made-up club so every menu can be tried.
+    fn enter_demo(&mut self) {
+        self.server = MockServer::demo(self.demo_role);
+        self.local = LocalState::default();
+        for line in model::demo_chat() {
+            self.local.push_chat(line);
+        }
+        self.demo = true;
+        self.connected = true;
+        self.listener = false;
+        self.last_tick = u64::MAX;
+    }
+
+    /// Back to the empty start state: no rooms, no people, no chat.
+    fn leave_demo(&mut self) {
+        self.close_popover();
+        self.password = None;
+        self.confirm = None;
+        self.server.snapshot = model::empty_snapshot();
+        self.local = LocalState::default();
+        self.demo = false;
+        self.listener = false;
     }
 
     fn snap(&self) -> &model::Snapshot {
@@ -250,6 +286,10 @@ impl ShellApp {
                     self.toast(format!("Connected to {SERVER_NAME}."), "", false);
                     Ok(())
                 }
+                Action::ExitDemo => {
+                    self.leave_demo();
+                    return;
+                }
                 Action::CopyInvite => {
                     // Clipboard output is applied by eframe at the end of the frame.
                     self.toast("Invite copied.", "Send it to a friend on the same network.", false);
@@ -276,6 +316,16 @@ impl ShellApp {
         ui.horizontal_centered(|ui| {
             ui.label(RichText::new("Club Voice").strong().color(ACCENT));
             ui.add_space(8.0);
+            if !self.demo {
+                ui.label(RichText::new("No server").color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let _ = ui.add_enabled(false, egui::Button::new("Settings")).on_disabled_hover_text(NOT_IN_BUILD);
+                    ui.label(RichText::new("Not connected").color(MUTED));
+                    dot(ui, DIM);
+                });
+                return;
+            }
+            pill(ui, "DEMO", ACCENT).on_hover_text("Made-up club with test people. Exit it from the server menu.");
             let label = RichText::new(format!("{SERVER_NAME}   LAN · {SERVER_ADDR}")).color(TEXT);
             let resp = ui.button(label).on_hover_text("Server: invite, saved servers, disconnect");
             if resp.clicked() {
@@ -287,13 +337,19 @@ impl ShellApp {
                 ui.label(RichText::new(text).color(color));
                 dot(ui, color);
                 ui.add_space(12.0);
-                ui.label(RichText::new(format!("Test role: {}", role_name(self.snap().role))).small().color(DIM))
-                    .on_hover_text("Start with --role member|moderator|manager|owner to try other menus");
+                ui.label(RichText::new(format!("Demo role: {}", role_name(self.snap().role))).small().color(DIM))
+                    .on_hover_text("Pick another role on the start screen: exit the demo from the server menu");
             });
         });
     }
 
     fn tree(&mut self, ui: &mut egui::Ui) {
+        if !self.demo {
+            ui.label(RichText::new("ROOMS").small().strong().color(MUTED));
+            ui.add_space(8.0);
+            ui.label(RichText::new("Connect to a server to see its rooms and who is in them.").color(DIM));
+            return;
+        }
         ui.label(RichText::new("ARENA CLUB").small().strong().color(MUTED));
         ui.add_space(4.0);
         let rows = model::tree_rows(self.snap(), &self.local.collapsed);
@@ -396,7 +452,64 @@ impl ShellApp {
         }
     }
 
+    fn start_screen(&mut self, ui: &mut egui::Ui) {
+        ui.add_space((ui.available_height() / 2.0 - 230.0).max(16.0));
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(420.0);
+            popup_frame().inner_margin(egui::Margin::same(20)).show(ui, |ui| {
+                ui.set_width(380.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.start_form(ui));
+            });
+        });
+    }
+
+    fn start_form(&mut self, ui: &mut egui::Ui) {
+        {
+            {
+                ui.label(RichText::new("Welcome to Club Voice").strong().size(20.0));
+                ui.add_space(10.0);
+                ui.label(RichText::new("CONNECT TO A SERVER").small().strong().color(DIM));
+                ui.add_space(2.0);
+                ui.label(RichText::new("Server address").color(MUTED));
+                ui.add(egui::TextEdit::singleline(&mut self.address).hint_text("192.168.1.20:40772").desired_width(f32::INFINITY));
+                ui.label(RichText::new("Your name").color(MUTED));
+                ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text("How others see you").desired_width(f32::INFINITY));
+                ui.add_space(6.0);
+                let connect = egui::Button::new(RichText::new("Connect").strong()).min_size(Vec2::new(110.0, 32.0));
+                ui.add_enabled(false, connect).on_disabled_hover_text("Needs the v5 client connection, which is not in this build yet");
+                ui.label(
+                    RichText::new("Connecting comes with the v5 client connection from the server team. Not in this build yet.")
+                        .small()
+                        .color(DIM),
+                );
+                section(ui, "Or look around first");
+                ui.label(
+                    RichText::new("The demo is a made-up club with test people in rooms. Try the menus, passwords and moderation. Nothing leaves your PC.")
+                        .color(MUTED),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("See the demo as");
+                    let roles = [Role::Member, Role::RoomManager, Role::Moderator, Role::Owner];
+                    egui::ComboBox::from_id_salt("cv-demo-role").selected_text(role_name(self.demo_role)).show_ui(ui, |ui| {
+                        for r in roles {
+                            ui.selectable_value(&mut self.demo_role, r, role_name(r));
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                if primary(ui, "Open demo").clicked() {
+                    self.enter_demo();
+                }
+            }
+        }
+    }
+
     fn center(&mut self, ui: &mut egui::Ui) {
+        if !self.demo {
+            self.start_screen(ui);
+            return;
+        }
         if !self.connected {
             ui.add_space(ui.available_height() / 3.0);
             ui.vertical_centered(|ui| {
@@ -455,10 +568,11 @@ impl ShellApp {
     }
 
     fn call_bar(&mut self, ui: &mut egui::Ui) {
-        ui.add_enabled_ui(self.connected, |ui| {
+        ui.add_enabled_ui(self.connected && self.demo, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(self.my_name()).strong());
-                let status = match (self.connected, self.listener) {
+                let me = if self.demo { self.my_name() } else { "You".to_string() };
+                ui.label(RichText::new(me).strong());
+                let status = match (self.connected && self.demo, self.listener) {
                     (false, _) => "Not connected",
                     (true, true) => "Listening",
                     (true, false) => "Voice connected",
@@ -486,7 +600,7 @@ impl ShellApp {
                     self.open(Popover::Devices { anchor: dev.rect.left_top() - Vec2::new(0.0, 6.0) });
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let in_lobby = self.snap().current_room == LOBBY;
+                    let in_lobby = !self.demo || self.snap().current_room == LOBBY;
                     let leave = egui::Button::new(RichText::new("Leave room").color(Color32::WHITE).strong())
                         .fill(DANGER)
                         .min_size(Vec2::new(110.0, 36.0));
@@ -696,6 +810,11 @@ impl ShellApp {
         let _ = menu_item(ui, &format!("{SERVER_NAME} (connected)"), Some(SERVER_ADDR), Some("You are connected to it"), false);
         let _ = menu_item(ui, "Home LAN", Some("192.168.0.10:40772"), Some(NOT_IN_BUILD), false);
         let _ = menu_item(ui, "Add server...", None, Some(NOT_IN_BUILD), false);
+        section(ui, "Demo");
+        if menu_item(ui, "Exit demo", Some("Back to the start screen. The test people go away."), None, false) {
+            self.pending.push(Action::ExitDemo);
+            self.close_popover();
+        }
         ui.add_space(4.0);
         ui.separator();
         if self.connected {
@@ -1025,7 +1144,7 @@ impl eframe::App for ShellApp {
             }
             ctx.request_repaint_after(limit - elapsed);
         }
-        if self.options.scenario == Scenario::Speaking && self.connected {
+        if self.options.scenario == Scenario::Speaking && self.connected && self.demo {
             let tick = (elapsed.as_millis() / model::SPEAKING_TICK.as_millis()) as u64;
             if tick != self.last_tick {
                 self.last_tick = tick;
