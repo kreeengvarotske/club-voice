@@ -31,6 +31,7 @@ struct ShellApp {
     draft: String,
     popover_anchor: Option<egui::Pos2>,
     last_tick: u64,
+    debug_repaint: bool,
 }
 
 impl ShellApp {
@@ -48,6 +49,7 @@ impl ShellApp {
             draft: String::new(),
             popover_anchor: None,
             last_tick: u64::MAX,
+            debug_repaint: std::env::var_os("CV_DEBUG_REPAINT").is_some(),
         }
     }
 
@@ -299,6 +301,18 @@ impl eframe::App for ShellApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.stats.frame();
+        if self.debug_repaint {
+            let causes = ui.ctx().repaint_causes();
+            let events = ui.ctx().input(|i| i.raw.events.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>());
+            eprintln!(
+                "frame t={:.3}s minimized={:?} focused={:?} causes={:?} events={:?}",
+                self.stats.elapsed().as_secs_f32(),
+                ui.ctx().input(|i| i.viewport().minimized),
+                ui.ctx().input(|i| i.viewport().focused),
+                causes.iter().map(|c| format!("{}:{} {}", c.file, c.line, c.reason)).collect::<Vec<_>>(),
+                events
+            );
+        }
         let frame = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(12, 8));
         egui::Panel::top("top").exact_size(48.0).frame(frame(BAR)).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("call").exact_size(64.0).frame(frame(BAR)).show(ui, |ui| self.call_bar(ui));
