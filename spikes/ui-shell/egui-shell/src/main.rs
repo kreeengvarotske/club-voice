@@ -21,6 +21,10 @@ use model::{
     DirectMessages, LocalState, MemberId, MockServer, Options, Role, RoomId, RowKind, Scenario,
 };
 
+/// Voice activity opens the mic above this level (dBFS). The v5 engine
+/// accepts -60 to -15; -45 passes normal speech and drops room hiss.
+const VOICE_ACTIVITY_DB: i32 = -45;
+
 /// Window colours for one theme. Read them through `pal()`, which follows
 /// the theme picked in Settings.
 struct Palette {
@@ -954,7 +958,7 @@ impl ShellApp {
     }
 
     /// Whether your voice goes out this frame. Push to talk listens to its key
-    /// while the window is focused; voice activity sends while the mic is on.
+    /// while the window is focused; voice activity sends speech above VOICE_ACTIVITY_DB.
     fn sync_capture(&mut self, ctx: &egui::Context) {
         let Some(s) = &self.online else { return };
         let ptt = self.bind(BindSlot::PushToTalk);
@@ -972,6 +976,10 @@ impl ShellApp {
             && self.room_allows_talk()
             && pressed;
         s.voice().set_muted(!open);
+        // Voice activity gates on loudness; push to talk sends everything
+        // while the key is held. Both are atomic stores, cheap every frame.
+        let gate = (self.talk_mode == TalkMode::VoiceActivity).then_some(VOICE_ACTIVITY_DB);
+        s.voice().set_activation_threshold(gate);
     }
 
     fn toggle_mic(&mut self) {
@@ -3105,6 +3113,8 @@ impl ShellApp {
                     }
                 });
             });
+            // Solid bar: a floating one would cover the right-hand controls.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 120.0).max(160.0)).show(ui, |ui| {
                 section(ui, "Appearance");
                 ui.horizontal(|ui| {
