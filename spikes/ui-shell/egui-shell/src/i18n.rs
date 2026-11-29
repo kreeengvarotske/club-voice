@@ -397,7 +397,7 @@ const RU: &[(&str, &str)] = &[
     ("Push to talk", "Режим рации"),
     ("Others hear you only while you hold the talk key. Best in loud rooms.", "Вас слышат, только пока вы держите клавишу. Лучше для шумных комнат."),
     ("Hold the talk key. Others hear you only while it is held.", "Держите клавишу рации. Вас слышат, только пока она нажата."),
-    ("Your mic sends whenever it is on. Mute it with the mic button or its key.", "Микрофон передаёт звук, пока включён. Выключается кнопкой микрофона или клавишей."),
+    ("Your mic sends when you speak. Mute it with the mic button or its key.", "Микрофон передаёт звук, когда вы говорите. Выключается кнопкой микрофона или клавишей."),
     ("Your mic opens when you speak.", "Микрофон включается, когда вы говорите."),
     ("Device choices are shown only; audio comes in a later build.", "Выбор устройств только для вида; звук появится в следующей сборке."),
     ("Could not list devices: {0}", "Не удалось получить список устройств: {0}"),

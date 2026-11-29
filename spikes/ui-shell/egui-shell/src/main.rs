@@ -3383,7 +3383,7 @@ impl ShellApp {
             tr("Voice activity"),
         )
         .on_hover_text(tr(
-            "Your mic sends whenever it is on. Mute it with the mic button or its key.",
+            "Your mic sends when you speak. Mute it with the mic button or its key.",
         ));
         ui.label(
             RichText::new(tr("Your mic opens when you speak."))
