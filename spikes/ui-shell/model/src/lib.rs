@@ -648,6 +648,93 @@ impl FrameStats {
     }
 }
 
+/// One row of the server-wide member list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerMember {
+    pub id: MemberId,
+    pub name: String,
+    pub role: Role,
+    pub room: RoomId,
+    pub is_self: bool,
+}
+
+/// Everyone on the server, staff first (owner, moderators, room managers,
+/// members), then by name. Names compare case-insensitively.
+pub fn server_members(snapshot: &Snapshot, filter: &str) -> Vec<ServerMember> {
+    let needle = filter.trim().to_lowercase();
+    let mut out: Vec<ServerMember> = snapshot
+        .rooms
+        .iter()
+        .flat_map(|r| {
+            r.members.iter().map(move |m| ServerMember {
+                id: m.id,
+                name: m.name.clone(),
+                role: m.role,
+                room: r.id,
+                is_self: m.id == snapshot.member_id,
+            })
+        })
+        .filter(|m| needle.is_empty() || m.name.to_lowercase().contains(&needle))
+        .collect();
+    out.sort_by(|a, b| role_rank(a.role).cmp(&role_rank(b.role)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
+
+/// Group heading order for the member list.
+pub fn role_rank(role: Role) -> u8 {
+    match role {
+        Role::Owner => 0,
+        Role::Moderator | Role::RoomManagerModerator => 1,
+        Role::RoomManager => 2,
+        Role::Member => 3,
+    }
+}
+
+/// Private conversations, client side. The v5 contract has no private
+/// messages, so in this build they exist only against the demo server.
+#[derive(Debug, Default, Clone)]
+pub struct DirectMessages {
+    /// Open conversation tabs, in the order they were opened.
+    pub open: Vec<MemberId>,
+    pub history: BTreeMap<MemberId, Vec<ChatLine>>,
+    pub unread: BTreeSet<MemberId>,
+}
+
+impl DirectMessages {
+    pub fn open(&mut self, id: MemberId) {
+        if !self.open.contains(&id) {
+            self.open.push(id);
+        }
+        self.unread.remove(&id);
+    }
+
+    pub fn close(&mut self, id: MemberId) {
+        self.open.retain(|m| *m != id);
+        self.unread.remove(&id);
+    }
+
+    /// Adds a line. `seen` is false when the conversation is not on screen,
+    /// which marks it unread and opens its tab.
+    pub fn push(&mut self, id: MemberId, line: ChatLine, seen: bool) {
+        let h = self.history.entry(id).or_default();
+        h.push(line);
+        if h.len() > CHAT_HISTORY_LIMIT {
+            let extra = h.len() - CHAT_HISTORY_LIMIT;
+            h.drain(..extra);
+        }
+        if !self.open.contains(&id) {
+            self.open.push(id);
+        }
+        if !seen {
+            self.unread.insert(id);
+        }
+    }
+
+    pub fn lines(&self, id: MemberId) -> &[ChatLine] {
+        self.history.get(&id).map_or(&[], Vec::as_slice)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +886,41 @@ mod tests {
             assert!(!text.is_empty() && !hint.is_empty(), "{code}");
         }
         assert!(error_text("something_new").0.contains("something_new"));
+    }
+    #[test]
+    fn server_members_lists_everyone_staff_first_and_filters() {
+        let s = demo_snapshot();
+        let all = server_members(&s, "");
+        let total: usize = s.rooms.iter().map(|r| r.members.len()).sum();
+        assert_eq!(all.len(), total);
+        let ranks: Vec<u8> = all.iter().map(|m| role_rank(m.role)).collect();
+        let mut sorted = ranks.clone();
+        sorted.sort();
+        assert_eq!(ranks, sorted);
+        assert_eq!(all.iter().filter(|m| m.is_self).count(), 1);
+        let found = server_members(&s, "  КОС ");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Костя");
+        assert!(server_members(&s, "nobody-has-this-name").is_empty());
+    }
+
+    #[test]
+    fn direct_messages_track_tabs_unread_and_limit() {
+        let mut dm = DirectMessages::default();
+        let line = |t: &str| ChatLine { author: "A".into(), time: "now".into(), text: t.into() };
+        dm.push(7, line("hi"), false);
+        assert_eq!(dm.open, vec![7]);
+        assert!(dm.unread.contains(&7));
+        dm.open(7);
+        assert!(dm.unread.is_empty());
+        for i in 0..(CHAT_HISTORY_LIMIT + 5) {
+            dm.push(7, line(&i.to_string()), true);
+        }
+        assert_eq!(dm.lines(7).len(), CHAT_HISTORY_LIMIT);
+        assert_eq!(dm.lines(7).last().unwrap().text, (CHAT_HISTORY_LIMIT + 4).to_string());
+        dm.close(7);
+        assert!(dm.open.is_empty());
+        assert_eq!(dm.lines(7).len(), CHAT_HISTORY_LIMIT, "closing a tab keeps the history");
+        assert!(dm.lines(8).is_empty());
     }
 }
