@@ -114,6 +114,49 @@ fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
+/// A message made earlier with `tr`/`trf` and kept on screen (a failed
+/// connect, why a session ended), shown again in the current language. It
+/// may have been made in either language. Lines with at most one `{0}` are
+/// recognised; anything else is shown as it is.
+pub fn retranslate(text: &str) -> String {
+    retranslate_in(current(), text)
+}
+
+fn retranslate_in(lang: Lang, text: &str) -> String {
+    if let Some(en) = english_of(text) {
+        return translate(lang, en).to_string();
+    }
+    for (en, ru) in RU {
+        if en.matches("{0}").count() != 1 || en.contains("{1}") {
+            continue;
+        }
+        for template in [*en, *ru] {
+            if let Some(arg) = template_arg(template, text) {
+                return fill(translate(lang, en), &[&arg]);
+            }
+        }
+    }
+    text.to_string()
+}
+
+/// The English key whose English or Russian line is exactly `text`.
+fn english_of(text: &str) -> Option<&'static str> {
+    static BACK: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    if let Some((en, _)) = russian().get_key_value(text) {
+        return Some(en);
+    }
+    BACK.get_or_init(|| RU.iter().map(|(en, ru)| (*ru, *en)).collect())
+        .get(text)
+        .copied()
+}
+
+/// The text standing for `{0}` when `text` is `template` filled in.
+fn template_arg<'a>(template: &str, text: &'a str) -> Option<&'a str> {
+    let (before, after) = template.split_once("{0}")?;
+    let middle = text.strip_prefix(before)?.strip_suffix(after)?;
+    (!middle.is_empty()).then_some(middle)
+}
+
 /// "1 person", "5 people". `many` is the key for the Russian forms.
 pub fn count(n: usize, one: &str, many: &str) -> String {
     match current() {
@@ -699,6 +742,27 @@ mod tests {
         assert_eq!(translate(Lang::Ru, "Settings"), "Настройки");
         assert_eq!(translate(Lang::Ru, "No such line"), "No such line");
         assert_eq!(translate(Lang::En, "Settings"), "Settings");
+    }
+
+    #[test]
+    fn kept_messages_follow_the_language() {
+        let ru_error = fill(translate(Lang::Ru, "Could not connect: {0}"), &[&"timeout"]);
+        let en_error = "Could not connect: timeout";
+        let wrong = "Wrong server password. Ask the server owner for the current one.";
+        let ru_wrong = translate(Lang::Ru, wrong);
+        for lang in [Lang::En, Lang::Ru] {
+            let want_error = if lang == Lang::Ru {
+                ru_error.as_str()
+            } else {
+                en_error
+            };
+            let want_wrong = if lang == Lang::Ru { ru_wrong } else { wrong };
+            assert_eq!(retranslate_in(lang, en_error), want_error);
+            assert_eq!(retranslate_in(lang, &ru_error), want_error);
+            assert_eq!(retranslate_in(lang, wrong), want_wrong);
+            assert_eq!(retranslate_in(lang, ru_wrong), want_wrong);
+            assert_eq!(retranslate_in(lang, "server said no"), "server said no");
+        }
     }
 
     #[test]

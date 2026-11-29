@@ -2084,7 +2084,7 @@ impl ShellApp {
                     }
                 });
                 if let Some(err) = &self.join_error {
-                    ui.label(RichText::new(err).color(pal().off));
+                    ui.label(RichText::new(i18n::retranslate(err)).color(pal().off));
                 } else {
                     ui.label(
                         RichText::new(tr(
@@ -2130,7 +2130,7 @@ impl ShellApp {
             ui.vertical_centered(|ui| {
                 ui.heading(trf("Disconnected from {0}", &[&self.server_title()]));
                 if !reason.is_empty() {
-                    ui.label(RichText::new(reason).color(pal().muted));
+                    ui.label(RichText::new(i18n::retranslate(&reason)).color(pal().muted));
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -2201,7 +2201,7 @@ impl ShellApp {
                     chat_pattern(ui.painter(), ui.clip_rect());
                 }
                 if let Some(note) = &self.history_note {
-                    ui.label(RichText::new(note).color(pal().dim));
+                    ui.label(RichText::new(i18n::retranslate(note)).color(pal().dim));
                 } else if self.local.chat.is_empty() {
                     ui.label(RichText::new(tr("No messages in this room yet.")).color(pal().muted));
                 }
@@ -2558,7 +2558,7 @@ impl ShellApp {
                 if !compact {
                     let status = ui.label(RichText::new(status).small().color(pal().muted));
                     if let Some(note) = &self.audio_note {
-                        status.on_hover_text(note);
+                        status.on_hover_text(i18n::retranslate(note));
                     } else if let Some(out) = &self.playback {
                         status.on_hover_text(trf("Playing through {0}", &[out]));
                     }
