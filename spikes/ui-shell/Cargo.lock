@@ -832,7 +832,7 @@ dependencies = [
 [[package]]
 name = "club-voice-client"
 version = "0.1.0"
-source = "git+https://github.com/kreeengvarotske/club-voice?rev=c56ce1d83e8f9f8fbb1e100cc2dd36b8f8876aa5#c56ce1d83e8f9f8fbb1e100cc2dd36b8f8876aa5"
+source = "git+https://github.com/kreeengvarotske/club-voice?rev=e513ca804cdb33270acc01b078b71704d78ccaf2#e513ca804cdb33270acc01b078b71704d78ccaf2"
 dependencies = [
  "club-voice-protocol",
  "cpal",
@@ -852,7 +852,7 @@ dependencies = [
 [[package]]
 name = "club-voice-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kreeengvarotske/club-voice?rev=c56ce1d83e8f9f8fbb1e100cc2dd36b8f8876aa5#c56ce1d83e8f9f8fbb1e100cc2dd36b8f8876aa5"
+source = "git+https://github.com/kreeengvarotske/club-voice?rev=e513ca804cdb33270acc01b078b71704d78ccaf2#e513ca804cdb33270acc01b078b71704d78ccaf2"
 dependencies = [
  "quinn",
  "rpassword",
@@ -4418,7 +4418,7 @@ dependencies = [
 [[package]]
 name = "opus-roundtrip-spike"
 version = "0.0.0"
-source = "git+https://github.com/kreeengvarotske/club-voice?rev=c56ce1d83e8f9f8fbb1e100cc2dd36b8f8876aa5#c56ce1d83e8f9f8fbb1e100cc2dd36b8f8876aa5"
+source = "git+https://github.com/kreeengvarotske/club-voice?rev=e513ca804cdb33270acc01b078b71704d78ccaf2#e513ca804cdb33270acc01b078b71704d78ccaf2"
 dependencies = [
  "opus",
 ]

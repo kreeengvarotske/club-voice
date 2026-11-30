@@ -2055,24 +2055,29 @@ impl ShellApp {
                     ui.label(RichText::new(tr("Server address")).color(pal().muted));
                     ui.add(egui::TextEdit::singleline(&mut self.address).hint_text(tr("192.168.1.20:40772 or an invite link")).desired_width(f32::INFINITY))
                         .on_hover_text(tr("An invite link (club-voice://...) also opens its room after you connect."));
-                    ui.label(RichText::new(tr("Server name (optional)")).color(pal().muted));
-                    ui.add(egui::TextEdit::singleline(&mut self.server_name).hint_text(tr("Shown instead of the address")).desired_width(f32::INFINITY));
                     ui.label(RichText::new(tr("Your name")).color(pal().muted));
                     ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text(tr("How others see you")).desired_width(f32::INFINITY));
-                    ui.label(RichText::new(tr("Server password")).color(pal().muted));
+                    ui.label(RichText::new(tr("Server password (optional)")).color(pal().muted));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.server_password)
                             .password(true)
                             .hint_text(tr("From the server owner"))
                             .desired_width(f32::INFINITY),
                     );
-                    ui.label(RichText::new(tr("Certificate or invitation (private server)")).color(pal().muted));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.certificate_path)
-                            .hint_text(tr("Drop club-voice.der or a .cvjoin file here"))
-                            .desired_width(f32::INFINITY),
-                    )
-                    .on_hover_text(tr("A private server proves who it is with this file. Leave empty for a hosted server with a public certificate."));
+                    egui::CollapsingHeader::new(tr("More connection options"))
+                        .id_salt("cv-connect-options")
+                        .default_open(!self.certificate_path.is_empty())
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(tr("Server name (optional)")).color(pal().muted));
+                            ui.add(egui::TextEdit::singleline(&mut self.server_name).hint_text(tr("Shown instead of the address")).desired_width(f32::INFINITY));
+                            ui.label(RichText::new(tr("Certificate or invitation (private server)")).color(pal().muted));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.certificate_path)
+                                    .hint_text(tr("Drop club-voice.der or a .cvjoin file here"))
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .on_hover_text(tr("A private server proves who it is with this file. Leave empty for a hosted server with a public certificate."));
+                        });
                 });
                 ui.add_space(6.0);
                 let blocker = if connecting {
