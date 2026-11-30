@@ -438,6 +438,9 @@ struct ShellApp {
     devices: Option<Result<net::DeviceLists, String>>,
     /// Microphone check running from the devices menu.
     mic_test: Option<net::MicTest>,
+    /// Voice frames sent so far, to light your own ring while you talk.
+    last_sent: u64,
+    sending_until: Option<std::time::Instant>,
     mic_choice: Option<String>,
     out_choice: Option<String>,
     /// Interface language; `None` follows the system language.
@@ -514,6 +517,8 @@ impl ShellApp {
             devices: None,
             mic_choice: None,
             mic_test: None,
+            last_sent: 0,
+            sending_until: None,
             out_choice: None,
             language: None,
             options,
@@ -990,6 +995,25 @@ impl ShellApp {
         // while the key is held. Both are atomic stores, cheap every frame.
         let gate = (self.talk_mode == TalkMode::VoiceActivity).then_some(VOICE_ACTIVITY_DB);
         s.voice().set_activation_threshold(gate);
+        // Your own ring: lit while the engine is sending your voice. v5
+        // reports no per-person levels for others yet.
+        let me = self.snap().member_id;
+        let sent = s.voice().diagnostics().sent;
+        let now = std::time::Instant::now();
+        if sent > self.last_sent {
+            self.sending_until = Some(now + Duration::from_millis(250));
+        }
+        self.last_sent = sent;
+        let talking = open && self.sending_until.is_some_and(|t| t > now);
+        if talking {
+            self.local.speaking.insert(me);
+        } else {
+            self.local.speaking.remove(&me);
+        }
+        if open {
+            // Watch for speech while the mic can send; idle otherwise.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
     }
 
     fn toggle_mic(&mut self) {
@@ -2563,7 +2587,7 @@ impl ShellApp {
                     if let Some(note) = &self.audio_note {
                         status.on_hover_text(i18n::retranslate(note));
                     } else if let Some(out) = &self.playback {
-                        status.on_hover_text(trf("Playing through {0}", &[out]));
+                        status.on_hover_text(trf("Playing through {0}", &[&device_label(out)]));
                     }
                 }
                 ui.add_space(if compact { 8.0 } else { 24.0 });
@@ -3431,22 +3455,22 @@ impl ShellApp {
             ui.label(RichText::new(tr(label)).color(pal().muted));
             egui::ComboBox::from_id_salt(id)
                 .width(MENU_WIDTH - 8.0)
-                .selected_text(
-                    choice
-                        .clone()
-                        .unwrap_or_else(|| tr("System default").into()),
-                )
+                .selected_text(choice.as_deref().map_or_else(
+                    || tr("System default").into(),
+                    |d| device_label(d).to_string(),
+                ))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(choice, None, tr("System default"));
                     for d in list {
-                        ui.selectable_value(choice, Some(d.clone()), d);
+                        ui.selectable_value(choice, Some(d.clone()), device_label(d))
+                            .on_hover_text(d);
                     }
                 });
         }
         self.mic_test_row(ui);
         if let Some(out) = &self.playback {
             ui.label(
-                RichText::new(trf("Playing through {0}", &[out]))
+                RichText::new(trf("Playing through {0}", &[&device_label(out)]))
                     .small()
                     .color(pal().dim),
             );
@@ -4016,6 +4040,10 @@ fn avatar(ui: &mut egui::Ui, name: &str, speaking: bool, size: f32) {
     ui.painter()
         .circle_filled(rect.center(), size / 2.0 - 1.0, pal().hover);
     if speaking {
+        // A soft halo and a solid ring, easy to spot at a glance.
+        let halo = pal().speaking.gamma_multiply(0.35);
+        ui.painter()
+            .circle_stroke(rect.center(), size / 2.0 + 2.0, Stroke::new(3.0, halo));
         ui.painter()
             .circle_stroke(rect.center(), size / 2.0, Stroke::new(2.0, pal().speaking));
     }
@@ -4027,6 +4055,14 @@ fn avatar(ui: &mut egui::Ui, name: &str, speaking: bool, size: f32) {
         FontId::proportional(size * 0.55),
         pal().text,
     );
+}
+
+/// A device as people know it: "Microphone (Razer Seiren V3 Mini)" without
+/// the " [id=wasapi:...]" tail the engine needs to tell twins apart.
+fn device_label(device: &str) -> &str {
+    device
+        .rfind(" [id=")
+        .map_or(device, |i| device[..i].trim_end())
 }
 
 fn percent(scale: f32) -> String {
@@ -4513,4 +4549,14 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod device_label_tests {
+    #[test]
+    fn device_label_drops_the_engine_id() {
+        let d = "Микрофон (2- Razer Seiren V3 Mini)  [id=wasapi:{0.0.1.00000000}.{44ea061c}]";
+        assert_eq!(super::device_label(d), "Микрофон (2- Razer Seiren V3 Mini)");
+        assert_eq!(super::device_label("Speakers"), "Speakers");
+    }
 }
