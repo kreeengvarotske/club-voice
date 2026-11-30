@@ -1649,8 +1649,7 @@ impl ShellApp {
                 let narrow = ui.ctx().content_rect().width() < MEMBERS_MIN_WINDOW;
                 let members =
                     egui::Button::new(tr("Members")).selected(self.show_members && !narrow);
-                let resp = ui
-                    .add_enabled(!narrow, members)
+                let resp = lit(ui.add_enabled(!narrow, members))
                     .on_hover_text(tr("Show or hide everyone on the server"))
                     .on_disabled_hover_text(tr("Make the window wider to see the member list"));
                 if resp.clicked() {
@@ -1775,7 +1774,7 @@ impl ShellApp {
             if self.snap().temporary_rooms_enabled {
                 ui.add_space(10.0);
                 let resp = ui
-                    .add(egui::Button::new(RichText::new(tr("+  Temporary room")).color(pal().muted)).frame(false))
+                    .add(egui::Button::new(RichText::new(tr("+  Temporary room")).color(pal().muted)).frame_when_inactive(false))
                     .on_hover_text(tr("A room for you and your friends. It closes 5 minutes after the last person leaves."));
                 if resp.clicked() {
                     out.create_temp = true;
@@ -1876,13 +1875,11 @@ impl ShellApp {
                     if *current {
                         text = text.strong();
                     }
-                    let fill = if *current {
-                        pal().active_row
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let resp = ui
-                        .add(egui::Button::new(text).fill(fill).frame(*current))
+                    let mut button = egui::Button::new(text).frame_when_inactive(*current);
+                    if *current {
+                        button = button.fill(pal().active_row);
+                    }
+                    let resp = lit(ui.add(button))
                         .on_hover_text(tr("Double-click to join. Right-click for options."));
                     if resp.double_clicked() {
                         out.join = Some(*id);
@@ -1948,7 +1945,7 @@ impl ShellApp {
                         let more = ui
                             .add(
                                 egui::Button::new(RichText::new("...").color(pal().muted))
-                                    .frame(false),
+                                    .frame_when_inactive(false),
                             )
                             .on_hover_text(tr("Room options"));
                         if more.clicked() {
@@ -1974,11 +1971,11 @@ impl ShellApp {
                         name = name.strong();
                     }
                     let selected = self.local.selected == Some(*id);
-                    let mut button = egui::Button::new(name).frame(selected);
+                    let mut button = egui::Button::new(name).frame_when_inactive(selected);
                     if selected {
                         button = button.fill(pal().hover);
                     }
-                    let resp = ui.add(button);
+                    let resp = lit(ui.add(button));
                     if !*is_self && (resp.clicked() || resp.secondary_clicked()) {
                         out.open = Some(Popover::Member {
                             id: *id,
@@ -2102,7 +2099,7 @@ impl ShellApp {
                         egui::Button::new(RichText::new(label).strong().color(pal().on_accent))
                             .fill(pal().accent)
                             .min_size(Vec2::new(110.0, 32.0));
-                    let resp = ui.add_enabled(blocker.is_none(), connect);
+                    let resp = lit(ui.add_enabled(blocker.is_none(), connect));
                     let resp = match blocker {
                         Some(b) => resp.on_disabled_hover_text(b),
                         None => resp,
@@ -2302,8 +2299,7 @@ impl ShellApp {
                 "# {}",
                 model::room_name(self.snap(), self.snap().current_room)
             );
-            if ui
-                .add(egui::Button::new(room).selected(self.chat_tab.is_none()))
+            if lit(ui.add(egui::Button::new(room).selected(self.chat_tab.is_none())))
                 .on_hover_text(tr("Room chat"))
                 .clicked()
             {
@@ -2317,7 +2313,7 @@ impl ShellApp {
                 if unread {
                     text = text.strong().color(pal().accent);
                 }
-                let tab = ui.add(egui::Button::new(text).selected(self.chat_tab == Some(id)));
+                let tab = lit(ui.add(egui::Button::new(text).selected(self.chat_tab == Some(id))));
                 if tab
                     .on_hover_text(if unread {
                         tr("New private message")
@@ -2331,7 +2327,7 @@ impl ShellApp {
                 let x = ui
                     .add(
                         egui::Button::new(RichText::new("x").small().color(pal().muted))
-                            .frame(false),
+                            .frame_when_inactive(false),
                     )
                     .on_hover_text(trf("Close the conversation with {0}", &[&name]));
                 if x.clicked() {
@@ -2676,8 +2672,7 @@ impl ShellApp {
                     )
                     .fill(pal().danger)
                     .min_size(Vec2::new(if compact { 84.0 } else { 110.0 }, 36.0));
-                    let resp = ui
-                        .add_enabled(!in_lobby, leave)
+                    let resp = lit(ui.add_enabled(!in_lobby, leave))
                         .on_disabled_hover_text(tr("You are in the Lobby"));
                     if resp.on_hover_text(tr("Go back to the Lobby")).clicked() {
                         self.pending.push(Action::Join {
@@ -3178,8 +3173,7 @@ impl ShellApp {
                     }))
                     .selected(waiting)
                     .min_size(Vec2::new(110.0, 0.0));
-                    if ui
-                        .add(b)
+                    if lit(ui.add(b))
                         .on_hover_text(tr(
                             "Click, then press the new key. Esc cancels, Backspace clears.",
                         ))
@@ -3332,7 +3326,7 @@ impl ShellApp {
             ui.horizontal_wrapped(|ui| {
                 for step in settings::SCALES {
                     let b = egui::Button::new(percent(step)).selected((pending - step).abs() < 0.001);
-                    if ui.add(b).clicked() {
+                    if lit(ui.add(b)).clicked() {
                         pending = step;
                     }
                 }
@@ -3352,7 +3346,7 @@ impl ShellApp {
             ui.horizontal(|ui| {
                 let changed = (pending - self.scale).abs() > 0.001;
                 let b = egui::Button::new(RichText::new(tr("Save")).color(pal().on_accent).strong()).fill(pal().accent).min_size(Vec2::new(90.0, 30.0));
-                if ui.add_enabled(changed, b).on_disabled_hover_text(tr("This is the size in use")).clicked() {
+                if lit(ui.add_enabled(changed, b)).on_disabled_hover_text(tr("This is the size in use")).clicked() {
                     save = true;
                 }
                 if ui.button(tr("Cancel")).clicked() {
@@ -3582,7 +3576,7 @@ impl ShellApp {
                 };
                 ui.horizontal(|ui| {
                     let create = egui::Button::new(RichText::new(tr("Create")).color(pal().on_accent).strong()).fill(pal().accent).min_size(Vec2::new(90.0, 30.0));
-                    let resp = ui.add_enabled(blocker.is_none(), create);
+                    let resp = lit(ui.add_enabled(blocker.is_none(), create));
                     let resp = match blocker {
                         Some(b) => resp.on_disabled_hover_text(b),
                         None => resp,
@@ -3720,7 +3714,7 @@ impl ShellApp {
                         let b =
                             egui::Button::new(RichText::new(button).color(Color32::WHITE).strong())
                                 .fill(pal().danger);
-                        if ui.add(b).clicked() {
+                        if lit(ui.add(b)).clicked() {
                             yes = true;
                         }
                     });
@@ -3773,7 +3767,7 @@ impl ShellApp {
                                                         .small()
                                                         .color(pal().muted),
                                                 )
-                                                .frame(false),
+                                                .frame_when_inactive(false),
                                             )
                                             .clicked()
                                         {
@@ -4361,11 +4355,35 @@ fn chat_log(ui: &mut egui::Ui, lines: &[model::ChatLine], me: &str, message_size
 }
 
 fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
+    lit(ui.add(
         egui::Button::new(RichText::new(tr(text)).color(pal().on_accent).strong())
             .fill(pal().accent)
             .min_size(Vec2::new(90.0, 30.0)),
-    )
+    ))
+}
+
+/// A button with its own fill loses egui's hover change, so light it up here:
+/// brighter in the dark theme, darker in the light one.
+fn lit(resp: egui::Response) -> egui::Response {
+    if resp.hovered() && resp.enabled() {
+        let tint = if LIGHT_THEME.load(std::sync::atomic::Ordering::Relaxed) {
+            Color32::from_black_alpha(if resp.is_pointer_button_down_on() {
+                40
+            } else {
+                24
+            })
+        } else {
+            Color32::from_white_alpha(if resp.is_pointer_button_down_on() {
+                40
+            } else {
+                24
+            })
+        };
+        resp.ctx
+            .layer_painter(resp.layer_id)
+            .rect_filled(resp.rect, CornerRadius::same(6), tint);
+    }
+    resp
 }
 
 impl eframe::App for ShellApp {
