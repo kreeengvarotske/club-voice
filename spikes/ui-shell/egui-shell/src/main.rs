@@ -820,7 +820,16 @@ impl ShellApp {
             E::Microphone(result) => {
                 self.mic_pending = false;
                 match result {
-                    Ok(Some(_)) => self.local.mic_on = true,
+                    Ok(Some(_)) => {
+                        self.local.mic_on = true;
+                        // Sound went off while the mic was opening: close it
+                        // again and bring it back with sound, as for a mic
+                        // that was already on.
+                        if !self.local.sound_on {
+                            self.mic_before_deafen = true;
+                            self.toggle_mic();
+                        }
+                    }
                     Ok(None) => self.local.mic_on = false,
                     Err(e) => {
                         self.local.mic_on = false;
@@ -991,6 +1000,7 @@ impl ShellApp {
         let open = self.live
             && self.local.mic_on
             && !self.mic_pending
+            && self.local.sound_on
             && !self.listener
             && self.room_allows_talk()
             && pressed;

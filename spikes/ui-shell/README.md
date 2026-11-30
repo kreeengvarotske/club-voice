@@ -46,7 +46,7 @@ The egui shell is the main desktop client. It connects with the server
 team's `club-voice-client` crate, pinned to `codex/v5-team-handoff` at
 c56ce1d (`desktop` feature), in `egui-shell/src/net.rs`:
 
-- Sign-in: address, name, server password (16 to 128 characters), and for a
+- Sign-in: address, name, server password (16 to 128 characters, or empty when the server allows open join), and for a
   private server its `club-voice.der` or a `.cvjoin` invitation (type the
   path or drop the file on the window). The certificate name is
   `club-voice.test`. TLS checks the certificate before the password goes out

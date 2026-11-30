@@ -14,7 +14,9 @@ How to run
   3. To connect to a server, fill in:
        Server address    for example 192.168.1.20:40772
        Your name         how others see you
-       Server password   from the server owner (16 to 128 characters)
+       Server password   from the server owner (16 to 128 characters);
+                         leave empty if the server is open to everyone
+     Under "More connection options":
        Certificate or invitation
                          for a private server: drop club-voice.der or a
                          .cvjoin file on the window (or type its path).
