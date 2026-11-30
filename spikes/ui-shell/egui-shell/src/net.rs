@@ -624,6 +624,64 @@ pub fn list_devices() -> Result<DeviceLists, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A microphone check on its own capture stream, so it works before
+/// connecting and while the voice engine keeps the mic closed. The v5
+/// engine stops it after 15 s; dropping the handle stops it sooner.
+pub struct MicTest {
+    stop: Arc<AtomicBool>,
+    peak: Arc<std::sync::atomic::AtomicU64>,
+    done: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl MicTest {
+    pub fn start(device: Option<String>, ctx: egui::Context) -> Self {
+        let test = Self {
+            stop: Arc::default(),
+            peak: Arc::default(),
+            done: Arc::default(),
+            error: Arc::default(),
+        };
+        let (stop, peak, done, error) = (
+            test.stop.clone(),
+            test.peak.clone(),
+            test.done.clone(),
+            test.error.clone(),
+        );
+        thread::spawn(move || {
+            let result = headset::test_microphone(device.as_deref(), &stop, |p| {
+                peak.store(p, Relaxed);
+                ctx.request_repaint();
+            });
+            if let Err(e) = result {
+                *error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+            }
+            done.store(true, Relaxed);
+            ctx.request_repaint();
+        });
+        test
+    }
+
+    /// Loudest sample in the last 100 ms, 0 to 32768.
+    pub fn peak(&self) -> u64 {
+        self.peak.load(Relaxed)
+    }
+
+    pub fn finished(&self) -> bool {
+        self.done.load(Relaxed)
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.error.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl Drop for MicTest {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
 /// Server password limits from the contract, for the start form.
 pub fn password_ok(password: &str) -> bool {
     proto::valid_invite(password)

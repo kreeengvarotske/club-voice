@@ -436,6 +436,8 @@ struct ShellApp {
     audio_note: Option<String>,
     playback: Option<String>,
     devices: Option<Result<net::DeviceLists, String>>,
+    /// Microphone check running from the devices menu.
+    mic_test: Option<net::MicTest>,
     mic_choice: Option<String>,
     out_choice: Option<String>,
     /// Interface language; `None` follows the system language.
@@ -511,6 +513,7 @@ impl ShellApp {
             playback: None,
             devices: None,
             mic_choice: None,
+            mic_test: None,
             out_choice: None,
             language: None,
             options,
@@ -3440,6 +3443,7 @@ impl ShellApp {
                     }
                 });
         }
+        self.mic_test_row(ui);
         if let Some(out) = &self.playback {
             ui.label(
                 RichText::new(trf("Playing through {0}", &[out]))
@@ -3452,6 +3456,61 @@ impl ShellApp {
                 .small()
                 .color(pal().dim),
         );
+    }
+
+    /// "Test microphone": a live level bar with the voice activity
+    /// threshold marked, so you can see whether your speech opens the mic.
+    fn mic_test_row(&mut self, ui: &mut egui::Ui) {
+        let running = self.mic_test.as_ref().is_some_and(|t| !t.finished());
+        let label = if running {
+            tr("Stop test")
+        } else {
+            tr("Test microphone")
+        };
+        if ui
+            .button(label)
+            .on_hover_text(tr("Speak and watch the bar. Speech should pass the mark, silence should stay below it."))
+            .clicked()
+        {
+            self.mic_test = if running {
+                None
+            } else {
+                Some(net::MicTest::start(self.mic_choice.clone(), ui.ctx().clone()))
+            };
+        }
+        let Some(test) = &self.mic_test else { return };
+        let db = |peak: u64| {
+            if peak == 0 {
+                -60.0
+            } else {
+                (20.0 * (peak as f32 / 32_768.0).log10()).max(-60.0)
+            }
+        };
+        let to_bar = |db: f32| ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+        let level = db(test.peak());
+        let (r, _) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH - 8.0, 8.0), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(r, CornerRadius::same(3), pal().line);
+        let mut fill = r;
+        fill.set_width(r.width() * to_bar(level));
+        let open = level >= VOICE_ACTIVITY_DB as f32;
+        p.rect_filled(
+            fill,
+            CornerRadius::same(3),
+            if open { pal().speaking } else { pal().dim },
+        );
+        let x = r.left() + r.width() * to_bar(VOICE_ACTIVITY_DB as f32);
+        p.vline(x, r.y_range().expand(3.0), Stroke::new(2.0, pal().accent));
+        let note = if let Some(e) = test.error() {
+            RichText::new(trf("Microphone test failed: {0}", &[&e])).color(pal().off)
+        } else if test.finished() {
+            RichText::new(tr("Test finished.")).color(pal().dim)
+        } else if open {
+            RichText::new(tr("Voice activity would send this.")).color(pal().speaking)
+        } else {
+            RichText::new(tr("Below the voice activity mark.")).color(pal().dim)
+        };
+        ui.label(note.small());
     }
 
     // ---- dialogs and toasts -------------------------------------------
@@ -4415,6 +4474,14 @@ fn style(ctx: &egui::Context) {
         Color32::from_rgb(0x5A, 0x48, 0x22)
     };
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal().line);
+    // Pin egui's theme to ours. Left on "follow the system", a light Windows
+    // theme switched egui to its own light style after start-up, which drew
+    // our light text on light buttons.
+    ctx.set_theme(if light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
     ctx.set_visuals(visuals);
     ctx.global_style_mut(|s| {
         // Hints stay short and narrow so they do not cover the window.

@@ -194,6 +194,12 @@ const RU_COUNTS: &[(&str, [&str; 3])] = &[("people", ["человек", "чел�
 /// English -> Russian. Keep hints short: tooltips are 300 points wide.
 #[rustfmt::skip]
 const RU: &[(&str, &str)] = &[
+    ("Stop test", "Остановить проверку"),
+    ("Speak and watch the bar. Speech should pass the mark, silence should stay below it.", "Говорите и следите за полосой. Речь должна заходить за отметку, тишина — оставаться ниже."),
+    ("Microphone test failed: {0}", "Проверка микрофона не удалась: {0}"),
+    ("Test finished.", "Проверка закончена."),
+    ("Voice activity would send this.", "Активация голосом это передаст."),
+    ("Below the voice activity mark.", "Ниже порога активации голосом."),
     // ---- top bar and start screen
     ("No server", "Нет сервера"),
     ("Settings", "Настройки"),
