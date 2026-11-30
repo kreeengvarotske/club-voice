@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+mod i18n;
 mod net;
 mod settings;
 
@@ -17,6 +18,7 @@ use cv_ui_model as model;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, Vec2,
 };
+use i18n::{Lang, tr, trf};
 use model::{
     DirectMessages, LocalState, MemberId, MockServer, Options, Role, RoomId, RowKind, Scenario,
 };
@@ -296,12 +298,12 @@ impl BindSlot {
     ];
 
     fn label(self) -> &'static str {
-        match self {
+        tr(match self {
             Self::PushToTalk => "Push to talk (hold)",
             Self::Mute => "Mute or unmute mic",
             Self::VolumeUp => "Volume up",
             Self::VolumeDown => "Volume down",
-        }
+        })
     }
 
     /// Name in the settings file.
@@ -315,12 +317,12 @@ impl BindSlot {
     }
 
     fn hint(self) -> &'static str {
-        match self {
+        tr(match self {
             Self::PushToTalk => "Hold to talk when \"Push to talk\" is on.",
             Self::Mute => "Turns your microphone off or on.",
             Self::VolumeUp => "Everyone louder for you, 10% a press.",
             Self::VolumeDown => "Everyone quieter for you, 10% a press.",
-        }
+        })
     }
 
     fn default_bind(self) -> Bind {
@@ -436,6 +438,8 @@ struct ShellApp {
     devices: Option<Result<net::DeviceLists, String>>,
     mic_choice: Option<String>,
     out_choice: Option<String>,
+    /// Interface language; `None` follows the system language.
+    language: Option<Lang>,
 }
 
 impl ShellApp {
@@ -508,6 +512,7 @@ impl ShellApp {
             devices: None,
             mic_choice: None,
             out_choice: None,
+            language: None,
             options,
             server,
             local: LocalState::default(),
@@ -565,7 +570,7 @@ impl ShellApp {
             id,
             model::ChatLine {
                 author: me,
-                time: "now".into(),
+                time: tr("now").into(),
                 text,
             },
             true,
@@ -592,7 +597,7 @@ impl ShellApp {
                 id,
                 model::ChatLine {
                     author: name,
-                    time: "now".into(),
+                    time: tr("now").into(),
                     text,
                 },
                 seen,
@@ -732,7 +737,7 @@ impl ShellApp {
                 // A deliberate Disconnect already cleared the session.
                 if self.online.is_some() {
                     self.end_session(Some(
-                        reason.unwrap_or_else(|| "You left the server.".into()),
+                        reason.unwrap_or_else(|| tr("You left the server.").into()),
                     ));
                 }
             }
@@ -747,7 +752,7 @@ impl ShellApp {
                         let live = std::mem::take(&mut self.local.chat);
                         self.history_note = lines
                             .is_empty()
-                            .then(|| "No saved messages in this room.".to_string());
+                            .then(|| tr("No saved messages in this room.").to_string());
                         for line in lines.into_iter().chain(live) {
                             self.local.push_chat(line);
                         }
@@ -780,8 +785,8 @@ impl ShellApp {
                 }
                 if !saved {
                     self.toast(
-                        "Message sent, but not saved.",
-                        "The server could not add it to the room history.",
+                        tr("Message sent, but not saved."),
+                        tr("The server could not add it to the room history."),
                         true,
                     );
                 }
@@ -807,7 +812,7 @@ impl ShellApp {
                     Ok(None) => self.local.mic_on = false,
                     Err(e) => {
                         self.local.mic_on = false;
-                        self.audio_note = Some(format!("Microphone unavailable. {e}"));
+                        self.audio_note = Some(trf("Microphone unavailable. {0}", &[&e]));
                     }
                 }
             }
@@ -815,7 +820,7 @@ impl ShellApp {
                 self.playback = None;
                 self.local.mic_on = false;
                 self.mic_pending = false;
-                self.audio_note = Some(format!("Voice unavailable. {e}"));
+                self.audio_note = Some(trf("Voice unavailable. {0}", &[&e]));
             }
         }
     }
@@ -833,14 +838,14 @@ impl ShellApp {
                     net::ControlError::Code(c) => c,
                     net::ControlError::Transport(t) => {
                         if tag != Tag::Refresh {
-                            self.toast("The server did not answer.", t, true);
+                            self.toast(tr("The server did not answer."), t, true);
                         }
                         return;
                     }
                 };
                 match tag {
                     Tag::Join { .. } if code == "wrong_password" && self.password.is_some() => {
-                        let (t, h) = model::error_text(&code);
+                        let (t, h) = error_text(&code);
                         if let Some(p) = &mut self.password {
                             p.error = Some(format!("{t} {h}"));
                             p.text.clear();
@@ -849,7 +854,7 @@ impl ShellApp {
                     Tag::CreateTemporary { .. } => self.temp_room_error(&code),
                     Tag::Identify => {
                         // The session asks for the plain list by itself.
-                        let (t, h) = model::error_text(&code);
+                        let (t, h) = error_text(&code);
                         self.toast(t, h, true);
                     }
                     _ => {
@@ -868,10 +873,10 @@ impl ShellApp {
         if first && let Some(room) = self.invite_room.take() {
             match next.rooms.iter().find(|r| r.id == room) {
                 Some(r) if r.id != next.current_room => {
-                    let blocked = model::join_blocker(&next, r, None);
+                    let blocked = model::join_blocker(&next, r, None).map(tr);
                     match blocked {
                         Some(reason) => self.toast(
-                            format!("Could not open the invited room: {reason}."),
+                            trf("Could not open the invited room: {0}.", &[&reason]),
                             "",
                             true,
                         ),
@@ -880,8 +885,8 @@ impl ShellApp {
                 }
                 Some(_) => {}
                 None => self.toast(
-                    "The invited room no longer exists.",
-                    "You are in the Lobby.",
+                    tr("The invited room no longer exists."),
+                    tr("You are in the Lobby."),
                     true,
                 ),
             }
@@ -906,26 +911,28 @@ impl ShellApp {
                     self.local.mic_on = false;
                 }
                 let name = model::room_name(&next, room).to_owned();
-                let how = if listener { " as listener" } else { "" };
-                let hint = if listener {
-                    "Your mic stays off here."
+                let (title, hint) = if listener {
+                    (
+                        trf("Joined {0} as listener.", &[&name]),
+                        tr("Your mic stays off here."),
+                    )
                 } else {
-                    ""
+                    (trf("Joined {0}.", &[&name]), "")
                 };
-                self.toast(format!("Joined {name}{how}."), hint, false);
+                self.toast(title, hint, false);
             }
             Tag::Move { name, room } => {
                 let to = model::room_name(&next, room).to_owned();
-                self.toast(format!("Moved {name} to {to}."), "", false);
+                self.toast(trf("Moved {0} to {1}.", &[&name, &to]), "", false);
             }
-            Tag::Kick { name } => self.toast(format!("{name} was disconnected."), "", false),
-            Tag::Delete { name } => self.toast(format!("Deleted {name}."), "", false),
+            Tag::Kick { name } => self.toast(trf("{0} was disconnected.", &[&name]), "", false),
+            Tag::Delete { name } => self.toast(trf("Deleted {0}.", &[&name]), "", false),
             Tag::CreateTemporary { name } => {
                 self.temp_form = None;
                 self.listener = false;
                 self.toast(
-                    format!("Created {name}."),
-                    "It closes 5 minutes after the last person leaves.",
+                    trf("Created {0}.", &[&name]),
+                    tr("It closes 5 minutes after the last person leaves."),
                     false,
                 );
             }
@@ -1000,14 +1007,14 @@ impl ShellApp {
     fn temp_room_error(&mut self, code: &str) {
         let (t, h) = match code {
             "room_limit" => (
-                "You cannot create another temporary room now.".to_string(),
-                "One per person at a time, and the server allows only a few. Leave your temporary room first.".to_string(),
+                tr("You cannot create another temporary room now.").to_string(),
+                tr("One per person at a time, and the server allows only a few. Leave your temporary room first.").to_string(),
             ),
             "invalid_request" => (
-                "Check the name and password.".to_string(),
-                "Name up to 48 bytes; password empty or 16 to 128 characters.".to_string(),
+                tr("Check the name and password.").to_string(),
+                tr("Name up to 48 bytes; password empty or 16 to 128 characters.").to_string(),
             ),
-            other => model::error_text(other),
+            other => error_text(other),
         };
         match &mut self.temp_form {
             Some(f) => f.error = Some(format!("{t} {h}")),
@@ -1028,8 +1035,8 @@ impl ShellApp {
         }
         let name = model::room_name(self.snap(), room).to_owned();
         self.toast(
-            format!("Invite to {name} copied."),
-            "Paste it to a friend. They paste it into Server address; they still need the server password.",
+            trf("Invite to {0} copied.", &[&name]),
+            tr("Paste it to a friend. They paste it into Server address; they still need the server password."),
             false,
         );
     }
@@ -1048,15 +1055,15 @@ impl ShellApp {
                 self.local
                     .on_snapshot(Some(&before), &self.server.snapshot.clone());
                 if let Some(n) = name {
-                    self.toast(format!("{n} joined your room."), "", false);
+                    self.toast(trf("{0} joined your room.", &[&n]), "", false);
                 }
             }
         }
         let (closed, next) = self.server.expire_temporary(now);
         for name in closed {
             self.toast(
-                format!("{name} closed."),
-                "Temporary rooms close 5 minutes after the last person leaves.",
+                trf("{0} closed.", &[&name]),
+                tr("Temporary rooms close 5 minutes after the last person leaves."),
                 false,
             );
         }
@@ -1068,6 +1075,8 @@ impl ShellApp {
 
     fn load_settings(&mut self) {
         let st = settings::Settings::load();
+        self.language = st.language;
+        i18n::set(st.language.unwrap_or_else(i18n::system));
         self.scale = st.scale;
         self.message_size = st.message_size;
         self.light_theme = st.light_theme;
@@ -1091,6 +1100,7 @@ impl ShellApp {
         settings::Settings {
             scale: self.scale,
             message_size: self.message_size,
+            language: self.language,
             output_volume: self.output_volume,
             voice_activity: self.talk_mode == TalkMode::VoiceActivity,
             light_theme: self.light_theme,
@@ -1132,7 +1142,7 @@ impl ShellApp {
 
     fn bind_text(&self, slot: BindSlot) -> String {
         self.bind(slot)
-            .map_or_else(|| "Not set".to_string(), Bind::text)
+            .map_or_else(|| tr("Not set").to_string(), Bind::text)
     }
 
     /// Keys and side mouse buttons, read once per frame.
@@ -1212,7 +1222,7 @@ impl ShellApp {
                 self.output_volume.saturating_sub(VOLUME_STEP)
             };
             self.set_output_volume(v);
-            self.toast(format!("Volume {v}%"), "", false);
+            self.toast(trf("Volume {0}%", &[&v]), "", false);
         }
         let (back, forward) = ctx.input(|i| {
             (
@@ -1279,7 +1289,7 @@ impl ShellApp {
 
     fn my_name(&self) -> String {
         model::member_name(self.snap(), self.snap().member_id)
-            .map_or("You".into(), |(n, _)| n.to_owned())
+            .map_or(tr("You").into(), |(n, _)| n.to_owned())
     }
 
     fn open(&mut self, p: Popover) {
@@ -1320,7 +1330,7 @@ impl ShellApp {
     }
 
     fn error_toast(&mut self, code: &str) {
-        let (t, h) = model::error_text(code);
+        let (t, h) = error_text(code);
         self.toast(t, h, true);
     }
 
@@ -1366,16 +1376,18 @@ impl ShellApp {
                                 self.local.mic_on = false;
                             }
                             let name = model::room_name(self.snap(), room).to_owned();
-                            let how = if listener { " as listener" } else { "" };
-                            let hint = if listener {
-                                "Your mic stays off here."
+                            let (title, hint) = if listener {
+                                (
+                                    trf("Joined {0} as listener.", &[&name]),
+                                    tr("Your mic stays off here."),
+                                )
                             } else {
-                                ""
+                                (trf("Joined {0}.", &[&name]), "")
                             };
-                            self.toast(format!("Joined {name}{how}."), hint, false);
+                            self.toast(title, hint, false);
                         }
                         Err("wrong_password") if self.password.is_some() => {
-                            let (t, h) = model::error_text("wrong_password");
+                            let (t, h) = error_text("wrong_password");
                             if let Some(p) = &mut self.password {
                                 p.error = Some(format!("{t} {h}"));
                                 p.text.clear();
@@ -1394,7 +1406,7 @@ impl ShellApp {
                         .unwrap_or_default();
                     self.server.move_member(member, room).map(|()| {
                         let to = model::room_name(&self.server.snapshot, room).to_owned();
-                        self.toast(format!("Moved {name} to {to}."), "", false);
+                        self.toast(trf("Moved {0} to {1}.", &[&name, &to]), "", false);
                     })
                 }
                 Action::Kick(member) => {
@@ -1403,13 +1415,13 @@ impl ShellApp {
                         .unwrap_or_default();
                     self.server
                         .kick(member)
-                        .map(|()| self.toast(format!("{name} was disconnected."), "", false))
+                        .map(|()| self.toast(trf("{0} was disconnected.", &[&name]), "", false))
                 }
                 Action::DeleteRoom(room) => {
                     let name = model::room_name(self.snap(), room).to_owned();
                     self.server
                         .delete_room(room)
-                        .map(|()| self.toast(format!("Deleted {name}."), "", false))
+                        .map(|()| self.toast(trf("Deleted {0}.", &[&name]), "", false))
                 }
                 Action::Disconnect => {
                     self.connected = false;
@@ -1418,7 +1430,7 @@ impl ShellApp {
                 }
                 Action::Reconnect => {
                     self.connected = true;
-                    self.toast(format!("Connected to {SERVER_NAME}."), "", false);
+                    self.toast(trf("Connected to {0}.", &[&SERVER_NAME]), "", false);
                     Ok(())
                 }
                 Action::ExitDemo => {
@@ -1428,8 +1440,8 @@ impl ShellApp {
                 Action::CopyInvite => {
                     // Clipboard output is applied by eframe at the end of the frame.
                     self.toast(
-                        "Invite copied.",
-                        "Send it to a friend on the same network.",
+                        tr("Invite copied."),
+                        tr("Send it to a friend on the same network."),
                         false,
                     );
                     Ok(())
@@ -1440,8 +1452,8 @@ impl ShellApp {
                             self.temp_form = None;
                             self.listener = false;
                             self.toast(
-                                format!("Created {}.", name.trim()),
-                                "It closes 5 minutes after the last person leaves.",
+                                trf("Created {0}.", &[&name.trim()]),
+                                tr("It closes 5 minutes after the last person leaves."),
                                 false,
                             );
                             Ok(())
@@ -1465,8 +1477,8 @@ impl ShellApp {
                     self.arrivals
                         .push((self.stats.elapsed() + DEMO_REPLY_AFTER, member, room));
                     self.toast(
-                        format!("Invited {name} to {to}."),
-                        "Demo: they accept in a moment.",
+                        trf("Invited {0} to {1}.", &[&name, &to]),
+                        tr("Demo: they accept in a moment."),
                         false,
                     );
                     Ok(())
@@ -1534,7 +1546,7 @@ impl ShellApp {
                 return;
             }
             Action::CopyInvite => {
-                self.toast("Address copied.", "Friends also need the server password and, for a private server, its certificate or invitation.", false);
+                self.toast(tr("Address copied."), tr("Friends also need the server password and, for a private server, its certificate or invitation."), false);
                 return;
             }
             Action::CreateTemporary { name, password } => {
@@ -1566,23 +1578,24 @@ impl ShellApp {
             ui.label(RichText::new("Club Voice").strong().color(pal().accent));
             ui.add_space(8.0);
             if !self.in_server() {
-                ui.label(RichText::new("No server").color(pal().muted));
+                ui.label(RichText::new(tr("No server")).color(pal().muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .button("Settings")
-                        .on_hover_text("Interface size, text size and keys")
+                        .button(tr("Settings"))
+                        .on_hover_text(tr("Language, interface size, text size and keys"))
                         .clicked()
                     {
                         self.settings_open = true;
                     }
-                    ui.label(RichText::new("Not connected").color(pal().muted));
+                    ui.label(RichText::new(tr("Not connected")).color(pal().muted));
                     dot(ui, pal().dim);
                 });
                 return;
             }
             let label = if self.demo {
-                pill(ui, "DEMO", pal().accent)
-                    .on_hover_text("Made-up club with test people. Exit it from the server menu.");
+                pill(ui, tr("DEMO"), pal().accent).on_hover_text(tr(
+                    "Made-up club with test people. Exit it from the server menu.",
+                ));
                 RichText::new(format!("{SERVER_NAME}   LAN · {SERVER_ADDR}")).color(pal().text)
             } else if self.server_name.trim().is_empty() {
                 RichText::new(self.server_title()).color(pal().text)
@@ -1592,7 +1605,7 @@ impl ShellApp {
             };
             let resp = ui
                 .button(label)
-                .on_hover_text("Server: invite, saved servers, disconnect");
+                .on_hover_text(tr("Server: invite, saved servers, disconnect"));
             if resp.clicked() {
                 self.open(Popover::Server {
                     anchor: resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
@@ -1600,25 +1613,26 @@ impl ShellApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button("Settings")
-                    .on_hover_text("Interface size, text size and keys")
+                    .button(tr("Settings"))
+                    .on_hover_text(tr("Language, interface size, text size and keys"))
                     .clicked()
                 {
                     self.settings_open = true;
                 }
                 let narrow = ui.ctx().content_rect().width() < MEMBERS_MIN_WINDOW;
-                let members = egui::Button::new("Members").selected(self.show_members && !narrow);
+                let members =
+                    egui::Button::new(tr("Members")).selected(self.show_members && !narrow);
                 let resp = ui
                     .add_enabled(!narrow, members)
-                    .on_hover_text("Show or hide everyone on the server")
-                    .on_disabled_hover_text("Make the window wider to see the member list");
+                    .on_hover_text(tr("Show or hide everyone on the server"))
+                    .on_disabled_hover_text(tr("Make the window wider to see the member list"));
                 if resp.clicked() {
                     self.show_members = !self.show_members;
                 }
                 let (text, color) = if self.connected {
-                    ("Connected", pal().speaking)
+                    (tr("Connected"), pal().speaking)
                 } else {
-                    ("Disconnected", pal().off)
+                    (tr("Disconnected"), pal().off)
                 };
                 // Narrow window (or large interface size): keep only the dot.
                 let compact = ui.ctx().content_rect().width() < COMPACT_WIDTH;
@@ -1630,20 +1644,20 @@ impl ShellApp {
                 if compact {
                 } else if self.demo {
                     ui.label(
-                        RichText::new(format!("Demo role: {}", role_name(self.snap().role)))
+                        RichText::new(trf("Demo role: {0}", &[&role_name(self.snap().role)]))
                             .small()
                             .color(pal().dim),
                     )
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "Pick another role on the start screen: exit the demo from the server menu",
-                    );
+                    ));
                 } else {
                     ui.label(
-                        RichText::new(format!("Your role: {}", role_name(self.snap().role)))
+                        RichText::new(trf("Your role: {0}", &[&role_name(self.snap().role)]))
                             .small()
                             .color(pal().dim),
                     )
-                    .on_hover_text("Given by the server owner");
+                    .on_hover_text(tr("Given by the server owner"));
                 }
             });
         });
@@ -1651,16 +1665,23 @@ impl ShellApp {
 
     fn tree(&mut self, ui: &mut egui::Ui) {
         if !self.in_server() {
-            ui.label(RichText::new("ROOMS").small().strong().color(pal().muted));
+            ui.label(
+                RichText::new(tr("ROOMS"))
+                    .small()
+                    .strong()
+                    .color(pal().muted),
+            );
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Connect to a server to see its rooms and who is in them.")
-                    .color(pal().dim),
+                RichText::new(tr(
+                    "Connect to a server to see its rooms and who is in them.",
+                ))
+                .color(pal().dim),
             );
             return;
         }
         if self.live && self.snap().rooms.is_empty() {
-            ui.label(RichText::new("Loading rooms...").color(pal().dim));
+            ui.label(RichText::new(tr("Loading rooms...")).color(pal().dim));
         }
         // Rooms open and close with a short animation: the arrow turns and
         // the room's people slide in or out. A room still closing keeps its
@@ -1727,8 +1748,8 @@ impl ShellApp {
             if self.snap().temporary_rooms_enabled {
                 ui.add_space(10.0);
                 let resp = ui
-                    .add(egui::Button::new(RichText::new("+  Temporary room").color(pal().muted)).frame(false))
-                    .on_hover_text("A room for you and your friends. It closes 5 minutes after the last person leaves.");
+                    .add(egui::Button::new(RichText::new(tr("+  Temporary room")).color(pal().muted)).frame(false))
+                    .on_hover_text(tr("A room for you and your friends. It closes 5 minutes after the last person leaves."));
                 if resp.clicked() {
                     out.create_temp = true;
                 }
@@ -1743,7 +1764,7 @@ impl ShellApp {
         } = out;
         if create_temp {
             self.temp_form = Some(TempRoomForm {
-                name: format!("{}'s room", self.my_name()),
+                name: trf("{0}'s room", &[&self.my_name()]),
                 password: String::new(),
                 show: false,
                 error: None,
@@ -1761,7 +1782,8 @@ impl ShellApp {
                 .rooms
                 .iter()
                 .find(|r| r.id == room)
-                .and_then(|r| model::join_blocker(self.snap(), r, None));
+                .and_then(|r| model::join_blocker(self.snap(), r, None))
+                .map(tr);
             match blocked {
                 Some(reason) if room != self.snap().current_room => self.toast(reason, "", true),
                 Some(_) => {}
@@ -1810,7 +1832,11 @@ impl ShellApp {
                         ui.allocate_exact_size(Vec2::new(20.0, 26.0), Sense::click());
                     chevron_box(ui, rect, openness, resp.hovered());
                     if resp
-                        .on_hover_text(if *collapsed { "Expand" } else { "Collapse" })
+                        .on_hover_text(if *collapsed {
+                            tr("Expand")
+                        } else {
+                            tr("Collapse")
+                        })
                         .clicked()
                     {
                         out.toggle = Some(*id);
@@ -1830,7 +1856,7 @@ impl ShellApp {
                     };
                     let resp = ui
                         .add(egui::Button::new(text).fill(fill).frame(*current))
-                        .on_hover_text("Double-click to join. Right-click for options.");
+                        .on_hover_text(tr("Double-click to join. Right-click for options."));
                     if resp.double_clicked() {
                         out.join = Some(*id);
                     } else if resp.secondary_clicked() {
@@ -1843,22 +1869,30 @@ impl ShellApp {
                     // Badges that fit; the rest fold into "+N" with the same hints.
                     let mut badges: Vec<(&str, Color32, &str)> = Vec::new();
                     if *locked {
-                        badges.push(("Password", pal().accent, "Asks for a password to join"));
+                        badges.push((
+                            tr("Password"),
+                            pal().accent,
+                            tr("Asks for a password to join"),
+                        ));
                     }
                     if *temporary {
                         badges.push((
-                            "Temporary",
+                            tr("Temporary"),
                             pal().speaking,
-                            "Made by a player. Closes 5 minutes after the last person leaves.",
+                            tr("Made by a player. Closes 5 minutes after the last person leaves."),
                         ));
                     }
                     if *entry_restricted {
-                        badges.push(("Managers", pal().muted, "Only room managers can enter"));
+                        badges.push((
+                            tr("Managers"),
+                            pal().muted,
+                            tr("Only room managers can enter"),
+                        ));
                     } else if *voice_restricted {
                         badges.push((
-                            "Listen only",
+                            tr("Listen only"),
                             pal().muted,
-                            "Only room managers can talk here",
+                            tr("Only room managers can talk here"),
                         ));
                     }
                     let reserve = 56.0;
@@ -1889,7 +1923,7 @@ impl ShellApp {
                                 egui::Button::new(RichText::new("...").color(pal().muted))
                                     .frame(false),
                             )
-                            .on_hover_text("Room options");
+                            .on_hover_text(tr("Room options"));
                         if more.clicked() {
                             out.open = Some(Popover::Room {
                                 id: *id,
@@ -1926,19 +1960,19 @@ impl ShellApp {
                         });
                     }
                     if *is_self {
-                        ui.label(RichText::new("you").small().color(pal().muted));
+                        ui.label(RichText::new(tr("you")).small().color(pal().muted));
                     } else {
-                        let _ = resp.on_hover_text("Click for volume and options");
+                        let _ = resp.on_hover_text(tr("Click for volume and options"));
                     }
                     if let Some(badge) = role.badge() {
-                        ui.label(RichText::new(badge).small().color(pal().muted));
+                        ui.label(RichText::new(tr(badge)).small().color(pal().muted));
                     }
                     let vol = self.local.volume_of(*id);
                     if vol != 100 {
                         ui.label(RichText::new(format!("{vol}%")).small().color(pal().accent));
                     }
                     if self.local.locally_muted.contains(id) {
-                        ui.label(RichText::new("muted for you").small().color(pal().off));
+                        ui.label(RichText::new(tr("muted for you")).small().color(pal().off));
                     }
                 }
             }
@@ -1976,10 +2010,14 @@ impl ShellApp {
     fn start_form(&mut self, ui: &mut egui::Ui) {
         {
             {
-                ui.label(RichText::new("Welcome to Club Voice").strong().size(20.0));
+                ui.label(
+                    RichText::new(tr("Welcome to Club Voice"))
+                        .strong()
+                        .size(20.0),
+                );
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("CONNECT TO A SERVER")
+                    RichText::new(tr("CONNECT TO A SERVER"))
                         .small()
                         .strong()
                         .color(pal().dim),
@@ -1987,46 +2025,46 @@ impl ShellApp {
                 ui.add_space(2.0);
                 let connecting = self.online.is_some() && !self.live;
                 ui.add_enabled_ui(!connecting, |ui| {
-                    ui.label(RichText::new("Server address").color(pal().muted));
-                    ui.add(egui::TextEdit::singleline(&mut self.address).hint_text("192.168.1.20:40772 or an invite link").desired_width(f32::INFINITY))
-                        .on_hover_text("An invite link (club-voice://...) also opens its room after you connect.");
-                    ui.label(RichText::new("Server name (optional)").color(pal().muted));
-                    ui.add(egui::TextEdit::singleline(&mut self.server_name).hint_text("Shown instead of the address").desired_width(f32::INFINITY));
-                    ui.label(RichText::new("Your name").color(pal().muted));
-                    ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text("How others see you").desired_width(f32::INFINITY));
-                    ui.label(RichText::new("Server password").color(pal().muted));
+                    ui.label(RichText::new(tr("Server address")).color(pal().muted));
+                    ui.add(egui::TextEdit::singleline(&mut self.address).hint_text(tr("192.168.1.20:40772 or an invite link")).desired_width(f32::INFINITY))
+                        .on_hover_text(tr("An invite link (club-voice://...) also opens its room after you connect."));
+                    ui.label(RichText::new(tr("Server name (optional)")).color(pal().muted));
+                    ui.add(egui::TextEdit::singleline(&mut self.server_name).hint_text(tr("Shown instead of the address")).desired_width(f32::INFINITY));
+                    ui.label(RichText::new(tr("Your name")).color(pal().muted));
+                    ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text(tr("How others see you")).desired_width(f32::INFINITY));
+                    ui.label(RichText::new(tr("Server password")).color(pal().muted));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.server_password)
                             .password(true)
-                            .hint_text("From the server owner")
+                            .hint_text(tr("From the server owner"))
                             .desired_width(f32::INFINITY),
                     );
-                    ui.label(RichText::new("Certificate or invitation (private server)").color(pal().muted));
+                    ui.label(RichText::new(tr("Certificate or invitation (private server)")).color(pal().muted));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.certificate_path)
-                            .hint_text("Drop club-voice.der or a .cvjoin file here")
+                            .hint_text(tr("Drop club-voice.der or a .cvjoin file here"))
                             .desired_width(f32::INFINITY),
                     )
-                    .on_hover_text("A private server proves who it is with this file. Leave empty for a hosted server with a public certificate.");
+                    .on_hover_text(tr("A private server proves who it is with this file. Leave empty for a hosted server with a public certificate."));
                 });
                 ui.add_space(6.0);
                 let blocker = if connecting {
-                    Some("Connecting...")
+                    Some(tr("Connecting..."))
                 } else if self.address.trim().is_empty() && self.certificate_path.trim().is_empty()
                 {
-                    Some("Enter the server address")
+                    Some(tr("Enter the server address"))
                 } else if !net::name_ok(self.nickname.trim()) {
-                    Some("Enter your name (up to 48 bytes)")
+                    Some(tr("Enter your name (up to 48 bytes)"))
                 } else if !net::password_ok(&self.server_password) {
-                    Some("The server password has 16 to 128 characters")
+                    Some(tr("The server password has 16 to 128 characters"))
                 } else {
                     None
                 };
                 ui.horizontal(|ui| {
                     let label = if connecting {
-                        "Connecting..."
+                        tr("Connecting...")
                     } else {
-                        "Connect"
+                        tr("Connect")
                     };
                     let connect =
                         egui::Button::new(RichText::new(label).strong().color(pal().on_accent))
@@ -2041,29 +2079,29 @@ impl ShellApp {
                         let ctx = ui.ctx().clone();
                         self.start_connect(&ctx);
                     }
-                    if connecting && ui.button("Cancel").clicked() {
+                    if connecting && ui.button(tr("Cancel")).clicked() {
                         self.online = None;
                     }
                 });
                 if let Some(err) = &self.join_error {
-                    ui.label(RichText::new(err).color(pal().off));
+                    ui.label(RichText::new(i18n::retranslate(err)).color(pal().off));
                 } else {
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "The server checks its certificate before your password is sent.",
-                        )
+                        ))
                         .small()
                         .color(pal().dim),
                     );
                 }
                 section(ui, "Or look around first");
                 ui.label(
-                    RichText::new("The demo is a made-up club with test people in rooms. Try the menus, passwords and moderation. Nothing leaves your PC.")
+                    RichText::new(tr("The demo is a made-up club with test people in rooms. Try the menus, passwords and moderation. Nothing leaves your PC."))
                         .color(pal().muted),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label("See the demo as");
+                    ui.label(tr("See the demo as"));
                     let roles = [
                         Role::Member,
                         Role::RoomManager,
@@ -2090,9 +2128,9 @@ impl ShellApp {
         if let Some(reason) = self.disconnected.clone() {
             ui.add_space(ui.available_height() / 3.0);
             ui.vertical_centered(|ui| {
-                ui.heading(format!("Disconnected from {}", self.server_title()));
+                ui.heading(trf("Disconnected from {0}", &[&self.server_title()]));
                 if !reason.is_empty() {
-                    ui.label(RichText::new(reason).color(pal().muted));
+                    ui.label(RichText::new(i18n::retranslate(&reason)).color(pal().muted));
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -2100,7 +2138,7 @@ impl ShellApp {
                     if primary(ui, "Reconnect").clicked() {
                         self.pending.push(Action::Reconnect);
                     }
-                    if ui.button("Back to start").clicked() {
+                    if ui.button(tr("Back to start")).clicked() {
                         self.disconnected = None;
                     }
                 });
@@ -2114,9 +2152,10 @@ impl ShellApp {
         if !self.connected {
             ui.add_space(ui.available_height() / 3.0);
             ui.vertical_centered(|ui| {
-                ui.heading(format!("Disconnected from {}", self.server_title()));
+                ui.heading(trf("Disconnected from {0}", &[&self.server_title()]));
                 ui.label(
-                    RichText::new("You left the server. Nobody can hear you.").color(pal().muted),
+                    RichText::new(tr("You left the server. Nobody can hear you."))
+                        .color(pal().muted),
                 );
                 ui.add_space(12.0);
                 if primary(ui, "Reconnect").clicked() {
@@ -2141,11 +2180,11 @@ impl ShellApp {
             if let Some(room) = &room {
                 ui.label(RichText::new(people(room.members.len())).color(pal().muted));
                 if !model::can_talk(room, self.snap().role) {
-                    ui.label(RichText::new("Listen only").color(pal().muted));
+                    ui.label(RichText::new(tr("Listen only")).color(pal().muted));
                 } else if self.listener {
-                    ui.label(RichText::new("Listening").color(pal().muted));
+                    ui.label(RichText::new(tr("Listening")).color(pal().muted));
                 } else {
-                    ui.label(RichText::new("You can talk").color(pal().speaking));
+                    ui.label(RichText::new(tr("You can talk")).color(pal().speaking));
                 }
             }
         });
@@ -2162,9 +2201,9 @@ impl ShellApp {
                     chat_pattern(ui.painter(), ui.clip_rect());
                 }
                 if let Some(note) = &self.history_note {
-                    ui.label(RichText::new(note).color(pal().dim));
+                    ui.label(RichText::new(i18n::retranslate(note)).color(pal().dim));
                 } else if self.local.chat.is_empty() {
-                    ui.label(RichText::new("No messages in this room yet.").color(pal().muted));
+                    ui.label(RichText::new(tr("No messages in this room yet.")).color(pal().muted));
                 }
                 chat_log(ui, &self.local.chat, &me, self.message_size);
             });
@@ -2172,9 +2211,9 @@ impl ShellApp {
         let waiting = self.chat_pending == Some(current);
         let draft = self.room_drafts.entry(current).or_default();
         let hint = if waiting {
-            "Sending..."
+            tr("Sending...")
         } else {
-            "Message this room"
+            tr("Message this room")
         };
         let resp = ui.add_enabled(
             !waiting,
@@ -2211,7 +2250,7 @@ impl ShellApp {
                 let text = std::mem::take(draft);
                 self.local.push_chat(model::ChatLine {
                     author: self.my_name(),
-                    time: "now".into(),
+                    time: tr("now").into(),
                     text,
                 });
             }
@@ -2233,14 +2272,14 @@ impl ShellApp {
             );
             if ui
                 .add(egui::Button::new(room).selected(self.chat_tab.is_none()))
-                .on_hover_text("Room chat")
+                .on_hover_text(tr("Room chat"))
                 .clicked()
             {
                 select = Some(None);
             }
             for &id in &self.dms.open {
                 let name = model::member_name(self.snap(), id)
-                    .map_or("Offline".to_string(), |(n, _)| n.to_owned());
+                    .map_or(tr("Offline").to_string(), |(n, _)| n.to_owned());
                 let unread = self.dms.unread.contains(&id);
                 let mut text = RichText::new(&name);
                 if unread {
@@ -2249,9 +2288,9 @@ impl ShellApp {
                 let tab = ui.add(egui::Button::new(text).selected(self.chat_tab == Some(id)));
                 if tab
                     .on_hover_text(if unread {
-                        "New private message"
+                        tr("New private message")
                     } else {
-                        "Private conversation"
+                        tr("Private conversation")
                     })
                     .clicked()
                 {
@@ -2262,7 +2301,7 @@ impl ShellApp {
                         egui::Button::new(RichText::new("x").small().color(pal().muted))
                             .frame(false),
                     )
-                    .on_hover_text(format!("Close the conversation with {name}"));
+                    .on_hover_text(trf("Close the conversation with {0}", &[&name]));
                 if x.clicked() {
                     close = Some(id);
                 }
@@ -2295,17 +2334,17 @@ impl ShellApp {
         ui.horizontal(|ui| {
             match &who {
                 Some((name, _)) => ui.heading(name),
-                None => ui.heading("Offline"),
+                None => ui.heading(tr("Offline")),
             };
             if let Some((_, role)) = who {
                 let mut sub = role_name(role).to_string();
                 if let Some(room) = &room {
-                    sub = format!("{sub} · in {room}");
+                    sub = trf("{0} · in {1}", &[&sub, &room]);
                 }
                 ui.label(RichText::new(sub).color(pal().muted));
             }
-            ui.label(RichText::new("Private").color(pal().accent))
-                .on_hover_text("Only you and this person see these messages");
+            ui.label(RichText::new(tr("Private")).color(pal().accent))
+                .on_hover_text(tr("Only you and this person see these messages"));
         });
         ui.separator();
         let input_h = 44.0;
@@ -2322,16 +2361,16 @@ impl ShellApp {
                 }
                 let lines = self.dms.lines(id);
                 if lines.is_empty() {
-                    let name = who.as_ref().map_or("them", |(n, _)| n.as_str());
-                    ui.label(RichText::new(format!("This is the start of your private conversation with {name}.")).color(pal().muted));
-                    ui.label(RichText::new("Demo: messages stay in this window. The v5 server has no private messages yet.").small().color(pal().dim));
+                    let name = who.as_ref().map_or(tr("them"), |(n, _)| n.as_str());
+                    ui.label(RichText::new(trf("This is the start of your private conversation with {0}.", &[&name])).color(pal().muted));
+                    ui.label(RichText::new(tr("Demo: messages stay in this window. The v5 server has no private messages yet.")).small().color(pal().dim));
                 }
                 chat_log(ui, lines, &me, self.message_size);
             });
         let online = who.is_some();
         let hint = match &who {
-            Some((n, _)) => format!("Message {n}"),
-            None => "They left the server. You cannot message them now.".to_string(),
+            Some((n, _)) => trf("Message {0}", &[n]),
+            None => tr("They left the server. You cannot message them now.").to_string(),
         };
         let draft = self.dm_drafts.entry(id).or_default();
         let resp = ui.add_enabled(
@@ -2358,7 +2397,7 @@ impl ShellApp {
         let all = model::server_members(self.snap(), "");
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("MEMBERS · {}", all.len()))
+                RichText::new(trf("MEMBERS · {0}", &[&all.len()]))
                     .small()
                     .strong()
                     .color(pal().muted),
@@ -2367,7 +2406,7 @@ impl ShellApp {
         ui.add_space(4.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.member_filter)
-                .hint_text("Find a person")
+                .hint_text(tr("Find a person"))
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(6.0);
@@ -2379,19 +2418,19 @@ impl ShellApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if list.is_empty() {
-                    ui.label(RichText::new("Nobody with that name.").color(pal().dim));
+                    ui.label(RichText::new(tr("Nobody with that name.")).color(pal().dim));
                 }
                 let mut group = None;
                 for m in &list {
                     let rank = model::role_rank(m.role);
                     if group != Some(rank) {
                         group = Some(rank);
-                        let title = match rank {
+                        let title = tr(match rank {
                             0 => "OWNER",
                             1 => "MODERATORS",
                             2 => "ROOM MANAGERS",
                             _ => "MEMBERS",
-                        };
+                        });
                         let n = list
                             .iter()
                             .filter(|x| model::role_rank(x.role) == rank)
@@ -2432,7 +2471,7 @@ impl ShellApp {
                     );
                     let name_color = pal().text;
                     let name = if m.is_self {
-                        format!("{} (you)", m.name)
+                        trf("{0} (you)", &[&m.name])
                     } else {
                         m.name.clone()
                     };
@@ -2443,7 +2482,7 @@ impl ShellApp {
                         FontId::proportional(14.0),
                         name_color,
                     );
-                    let room = format!("in {}", model::room_name(self.snap(), m.room));
+                    let room = trf("in {0}", &[&model::room_name(self.snap(), m.room)]);
                     ui.painter().text(
                         rect.left_top() + Vec2::new(38.0, 22.0),
                         Align2::LEFT_TOP,
@@ -2462,11 +2501,11 @@ impl ShellApp {
                         continue;
                     }
                     let tip = if unread {
-                        "New private message. Double-click to read it."
+                        tr("New private message. Double-click to read it.")
                     } else if self.live {
-                        "Click for volume and options"
+                        tr("Click for volume and options")
                     } else {
-                        "Click for options. Double-click to send a message."
+                        tr("Click for options. Double-click to send a message.")
                     };
                     let resp = resp.on_hover_text(tip);
                     if resp.double_clicked() && !self.live {
@@ -2495,54 +2534,54 @@ impl ShellApp {
                 let me = if self.in_server() {
                     self.my_name()
                 } else {
-                    "You".to_string()
+                    tr("You").to_string()
                 };
                 ui.label(RichText::new(me).strong());
                 // One source of truth for talking: the room's voice rule, then
                 // listener mode, then the mic switch.
                 let room_allows = self.room_allows_talk();
                 let status = if !on_server {
-                    "Not connected"
+                    tr("Not connected")
                 } else if self.live && self.audio_note.is_some() {
-                    "Voice unavailable"
+                    tr("Voice unavailable")
                 } else if self.live && self.playback.is_none() {
-                    "Starting voice..."
+                    tr("Starting voice...")
                 } else if !room_allows {
-                    "Listen only"
+                    tr("Listen only")
                 } else if self.listener {
-                    "Listening"
+                    tr("Listening")
                 } else {
-                    "Voice connected"
+                    tr("Voice connected")
                 };
                 let compact = ui.ctx().content_rect().width() < COMPACT_WIDTH;
                 let button_w = if compact { 64.0 } else { 80.0 };
                 if !compact {
                     let status = ui.label(RichText::new(status).small().color(pal().muted));
                     if let Some(note) = &self.audio_note {
-                        status.on_hover_text(note);
+                        status.on_hover_text(i18n::retranslate(note));
                     } else if let Some(out) = &self.playback {
-                        status.on_hover_text(format!("Playing through {out}"));
+                        status.on_hover_text(trf("Playing through {0}", &[out]));
                     }
                 }
                 ui.add_space(if compact { 8.0 } else { 24.0 });
                 let talking = room_allows && !self.listener && self.local.mic_on;
                 let mic = if self.mic_pending {
-                    "Mic..."
+                    tr("Mic...")
                 } else if talking {
-                    "Mic on"
+                    tr("Mic on")
                 } else {
-                    "Mic off"
+                    tr("Mic off")
                 };
                 let mic_color = if talking { pal().text } else { pal().off };
                 let button = egui::Button::new(RichText::new(mic).color(mic_color))
                     .min_size(Vec2::new(button_w, 36.0));
                 let resp = ui
                     .add_enabled(room_allows, button)
-                    .on_disabled_hover_text("Only room managers can talk in this room");
+                    .on_disabled_hover_text(tr("Only room managers can talk in this room"));
                 let resp = if self.listener {
-                    resp.on_hover_text(
+                    resp.on_hover_text(tr(
                         "You joined as listener. Turning the mic on makes you a speaker.",
-                    )
+                    ))
                 } else {
                     resp
                 };
@@ -2557,9 +2596,9 @@ impl ShellApp {
                     }
                 }
                 let sound = if self.local.sound_on {
-                    "Sound on"
+                    tr("Sound on")
                 } else {
-                    "Sound off"
+                    tr("Sound off")
                 };
                 let sound_color = if self.local.sound_on {
                     pal().text
@@ -2578,18 +2617,19 @@ impl ShellApp {
                 }
                 let mode = match self.talk_mode {
                     TalkMode::PushToTalk if self.local.ptt_down => {
-                        "Push to talk · talking".to_string()
+                        tr("Push to talk · talking").to_string()
                     }
-                    TalkMode::PushToTalk => format!(
-                        "Push to talk · hold {}",
-                        self.bind_text(BindSlot::PushToTalk)
+                    TalkMode::PushToTalk => trf(
+                        tr("Push to talk · hold {0}"),
+                        &[&self.bind_text(BindSlot::PushToTalk)],
                     ),
-                    TalkMode::VoiceActivity => "Voice activity".to_string(),
+                    TalkMode::VoiceActivity => tr("Voice activity").to_string(),
                 };
                 if !compact {
                     ui.label(RichText::new(mode).color(pal().accent));
                 }
-                let dev = ui.add(egui::Button::new("Devices").min_size(Vec2::new(button_w, 36.0)));
+                let dev =
+                    ui.add(egui::Button::new(tr("Devices")).min_size(Vec2::new(button_w, 36.0)));
                 if dev.clicked() {
                     self.open(Popover::Devices {
                         anchor: dev.rect.left_top() - Vec2::new(0.0, 6.0),
@@ -2598,14 +2638,16 @@ impl ShellApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let in_lobby = !self.in_server() || self.snap().current_room == LOBBY;
                     let leave = egui::Button::new(
-                        RichText::new("Leave room").color(Color32::WHITE).strong(),
+                        RichText::new(tr("Leave room"))
+                            .color(Color32::WHITE)
+                            .strong(),
                     )
                     .fill(pal().danger)
                     .min_size(Vec2::new(if compact { 84.0 } else { 110.0 }, 36.0));
                     let resp = ui
                         .add_enabled(!in_lobby, leave)
-                        .on_disabled_hover_text("You are in the Lobby");
-                    if resp.on_hover_text("Go back to the Lobby").clicked() {
+                        .on_disabled_hover_text(tr("You are in the Lobby"));
+                    if resp.on_hover_text(tr("Go back to the Lobby")).clicked() {
                         self.pending.push(Action::Join {
                             room: LOBBY,
                             password: String::new(),
@@ -2677,7 +2719,7 @@ impl ShellApp {
                     .map(|r| r.name.clone());
                 let mut sub = role_name(role).to_string();
                 if let Some(room) = room {
-                    sub = format!("{sub} · in {room}");
+                    sub = trf("{0} · in {1}", &[&sub, &room]);
                 }
                 ui.label(RichText::new(sub).small().color(pal().muted));
             });
@@ -2689,16 +2731,18 @@ impl ShellApp {
             .iter()
             .any(|r| r.id == self.snap().current_room && r.members.iter().any(|m| m.id == id));
         let no_invite = if here {
-            Some("Already in your room")
+            Some(tr("Already in your room"))
         } else if self.live {
-            Some("The server cannot deliver invitations yet. Use Copy invite in the room menu.")
+            Some(tr(
+                "The server cannot deliver invitations yet. Use Copy invite in the room menu.",
+            ))
         } else {
             None
         };
         if menu_item(
             ui,
-            "Invite to your room",
-            Some("Asks them to come to the room you are in"),
+            tr("Invite to your room"),
+            Some(tr("Asks them to come to the room you are in")),
             no_invite,
             false,
         ) {
@@ -2707,11 +2751,11 @@ impl ShellApp {
         }
         let no_dm = self
             .live
-            .then_some("This server has no private messages yet");
+            .then_some(tr("This server has no private messages yet"));
         if menu_item(
             ui,
-            "Send message",
-            Some(&format!("Private: only you and {name} see it")),
+            tr("Send message"),
+            Some(&trf("Private: only you and {0} see it", &[&name])),
             no_dm,
             false,
         ) {
@@ -2722,7 +2766,7 @@ impl ShellApp {
         let max_vol = if self.live { 100 } else { 200 };
         let mut vol = (self.local.volume_of(id) as u32).min(max_vol);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Volume").color(pal().text));
+            ui.label(RichText::new(tr("Volume")).color(pal().text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(format!("{vol}%")).color(if vol == 100 {
                     pal().muted
@@ -2741,16 +2785,16 @@ impl ShellApp {
         }
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("Changes how loud {name} is for you only."))
+                RichText::new(trf("Changes how loud {0} is for you only.", &[&name]))
                     .small()
                     .color(pal().dim),
             );
         });
         if menu_item(
             ui,
-            "Reset to 100%",
+            tr("Reset to 100%"),
             None,
-            (vol == 100).then_some("Already at 100%"),
+            (vol == 100).then_some(tr("Already at 100%")),
             false,
         ) {
             self.local.set_volume(id, 100);
@@ -2759,8 +2803,8 @@ impl ShellApp {
         let mut muted = self.local.locally_muted.contains(&id);
         if toggle_row(
             ui,
-            &format!("Don't hear {name}"),
-            "They are not told and can still hear you.",
+            &trf("Don't hear {0}", &[&name]),
+            tr("They are not told and can still hear you."),
             &mut muted,
         ) {
             if muted {
@@ -2776,19 +2820,19 @@ impl ShellApp {
             return;
         }
         section(ui, "Moderation");
-        let blocked = (!model::can_moderate(viewer, role)).then_some(match role {
+        let blocked = (!model::can_moderate(viewer, role)).then_some(tr(match role {
             Role::Owner => "Nobody can move or disconnect the owner",
             _ => "Moderators can act only on members and room managers",
-        });
+        }));
         let label = if moving {
-            "Move to room (choose below)"
+            tr("Move to room (choose below)")
         } else {
-            "Move to room..."
+            tr("Move to room...")
         };
         if menu_item(
             ui,
             label,
-            Some("Pick the room to put them in"),
+            Some(tr("Pick the room to put them in")),
             blocked,
             false,
         ) {
@@ -2812,9 +2856,9 @@ impl ShellApp {
                 .iter()
                 .map(|r| {
                     let reason = if r.members.iter().any(|m| m.id == id) {
-                        Some("Already there")
+                        Some(tr("Already there"))
                     } else if !model::can_enter(r, role) {
-                        Some("Only room managers can enter")
+                        Some(tr("Only room managers can enter"))
                     } else {
                         None
                     };
@@ -2839,8 +2883,8 @@ impl ShellApp {
         }
         if menu_item(
             ui,
-            "Disconnect from server...",
-            Some("Asks first. They can reconnect."),
+            tr("Disconnect from server..."),
+            Some(tr("Asks first. They can reconnect.")),
             blocked,
             true,
         ) {
@@ -2857,12 +2901,12 @@ impl ShellApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&room.name).strong().size(15.0));
             if room.locked {
-                pill(ui, "Password", pal().accent);
+                pill(ui, tr("Password"), pal().accent);
             }
             if room.access.manager_entry {
-                pill(ui, "Managers", pal().muted);
+                pill(ui, tr("Managers"), pal().muted);
             } else if room.access.manager_voice {
-                pill(ui, "Listen only", pal().muted);
+                pill(ui, tr("Listen only"), pal().muted);
             }
         });
         ui.label(
@@ -2871,20 +2915,24 @@ impl ShellApp {
                 .color(pal().muted),
         );
         ui.add_space(4.0);
-        let blocker = model::join_blocker(self.snap(), &room, None);
-        let join_label = if room.locked { "Join..." } else { "Join" };
-        let join_hint = if room.locked {
-            "Asks for the room password"
+        let blocker = model::join_blocker(self.snap(), &room, None).map(tr);
+        let join_label = if room.locked {
+            tr("Join...")
         } else {
-            "Talk and listen here"
+            tr("Join")
+        };
+        let join_hint = if room.locked {
+            tr("Asks for the room password")
+        } else {
+            tr("Talk and listen here")
         };
         if menu_item(ui, join_label, Some(join_hint), blocker, false) {
             self.begin_join(id, false);
         }
         if menu_item(
             ui,
-            "Join as listener",
-            Some("Your mic stays off in this room"),
+            tr("Join as listener"),
+            Some(tr("Your mic stays off in this room")),
             blocker,
             false,
         ) {
@@ -2892,8 +2940,8 @@ impl ShellApp {
         }
         if menu_item(
             ui,
-            "Copy invite to this room",
-            Some("A link that opens this room on this server"),
+            tr("Copy invite to this room"),
+            Some(tr("A link that opens this room on this server")),
             None,
             false,
         ) {
@@ -2902,9 +2950,11 @@ impl ShellApp {
         }
         if room.temporary {
             ui.label(
-                RichText::new("Temporary: closes 5 minutes after the last person leaves.")
-                    .small()
-                    .color(pal().dim),
+                RichText::new(tr(
+                    "Temporary: closes 5 minutes after the last person leaves.",
+                ))
+                .small()
+                .color(pal().dim),
             );
         }
 
@@ -2913,24 +2963,42 @@ impl ShellApp {
             return;
         }
         section(ui, "Manage room");
-        let _ = menu_item(ui, "Create subroom...", None, Some(NOT_IN_BUILD), false);
-        let _ = menu_item(ui, "Rename and access...", None, Some(NOT_IN_BUILD), false);
-        let _ = menu_item(ui, "Change password...", None, Some(NOT_IN_BUILD), false);
+        let _ = menu_item(
+            ui,
+            tr("Create subroom..."),
+            None,
+            Some(tr(NOT_IN_BUILD)),
+            false,
+        );
+        let _ = menu_item(
+            ui,
+            tr("Rename and access..."),
+            None,
+            Some(tr(NOT_IN_BUILD)),
+            false,
+        );
+        let _ = menu_item(
+            ui,
+            tr("Change password..."),
+            None,
+            Some(tr(NOT_IN_BUILD)),
+            false,
+        );
         let delete_blocked = if viewer != Role::Owner {
-            Some("Only the owner can delete rooms")
+            Some(tr("Only the owner can delete rooms"))
         } else if model::is_builtin_room(id) {
-            Some("Built-in room: Lobby, Team A and Team B always stay")
+            Some(tr("Built-in room: Lobby, Team A and Team B always stay"))
         } else if self.snap().rooms.iter().any(|r| r.parent == Some(id)) {
-            Some("Delete its subrooms first")
+            Some(tr("Delete its subrooms first"))
         } else if !room.members.is_empty() {
-            Some("Move everyone out first")
+            Some(tr("Move everyone out first"))
         } else {
             None
         };
         if menu_item(
             ui,
-            "Delete room...",
-            Some("Asks first. Cannot be undone."),
+            tr("Delete room..."),
+            Some(tr("Asks first. Cannot be undone.")),
             delete_blocked,
             true,
         ) {
@@ -2951,16 +3019,16 @@ impl ShellApp {
                 .as_ref()
                 .is_some_and(|f| f.certificate.is_some())
             {
-                "Private server"
+                tr("Private server")
             } else {
-                "Hosted server"
+                tr("Hosted server")
             };
             ui.label(RichText::new(kind).small().color(pal().muted));
             ui.add_space(4.0);
             if menu_item(
                 ui,
-                "Copy address",
-                Some("Friends also need the server password"),
+                tr("Copy address"),
+                Some(tr("Friends also need the server password")),
                 None,
                 false,
             ) {
@@ -2972,8 +3040,8 @@ impl ShellApp {
             ui.separator();
             if menu_item(
                 ui,
-                "Disconnect",
-                Some("Asks first. You leave voice and chat."),
+                tr("Disconnect"),
+                Some(tr("Asks first. You leave voice and chat.")),
                 None,
                 true,
             ) {
@@ -2991,8 +3059,8 @@ impl ShellApp {
         ui.add_space(4.0);
         if menu_item(
             ui,
-            "Copy invite",
-            Some("Server address for friends on this network"),
+            tr("Copy invite"),
+            Some(tr("Server address for friends on this network")),
             None,
             false,
         ) {
@@ -3003,24 +3071,24 @@ impl ShellApp {
         section(ui, "Saved servers");
         let _ = menu_item(
             ui,
-            &format!("{SERVER_NAME} (connected)"),
+            &trf("{0} (connected)", &[&SERVER_NAME]),
             Some(SERVER_ADDR),
-            Some("You are connected to it"),
+            Some(tr("You are connected to it")),
             false,
         );
         let _ = menu_item(
             ui,
-            "Home LAN",
+            tr("Home LAN"),
             Some("192.168.0.10:40772"),
-            Some(NOT_IN_BUILD),
+            Some(tr(NOT_IN_BUILD)),
             false,
         );
-        let _ = menu_item(ui, "Add server...", None, Some(NOT_IN_BUILD), false);
+        let _ = menu_item(ui, tr("Add server..."), None, Some(tr(NOT_IN_BUILD)), false);
         section(ui, "Demo");
         if menu_item(
             ui,
-            "Exit demo",
-            Some("Back to the start screen. The test people go away."),
+            tr("Exit demo"),
+            Some(tr("Back to the start screen. The test people go away.")),
             None,
             false,
         ) {
@@ -3032,15 +3100,15 @@ impl ShellApp {
         if self.connected {
             if menu_item(
                 ui,
-                "Disconnect",
-                Some("Asks first. You leave voice and chat."),
+                tr("Disconnect"),
+                Some(tr("Asks first. You leave voice and chat.")),
                 None,
                 true,
             ) {
                 self.confirm = Some(Confirm::Disconnect);
                 self.close_popover();
             }
-        } else if menu_item(ui, "Reconnect", None, None, false) {
+        } else if menu_item(ui, tr("Reconnect"), None, None, false) {
             self.pending.push(Action::Reconnect);
             self.close_popover();
         }
@@ -3052,7 +3120,7 @@ impl ShellApp {
             ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(80.0);
             let r = ui
                 .add(egui::Slider::new(&mut v, 0..=100).show_value(false))
-                .on_hover_text("How loud everyone is for you. Each person also has their own volume in their menu.");
+                .on_hover_text(tr("How loud everyone is for you. Each person also has their own volume in their menu."));
             if r.changed() {
                 self.set_output_volume(v as u8);
             }
@@ -3067,7 +3135,7 @@ impl ShellApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let waiting = self.capturing == Some(slot);
                     let text = if waiting {
-                        "Press a key...".to_string()
+                        tr("Press a key...").to_string()
                     } else {
                         self.bind_text(slot)
                     };
@@ -3080,9 +3148,9 @@ impl ShellApp {
                     .min_size(Vec2::new(110.0, 0.0));
                     if ui
                         .add(b)
-                        .on_hover_text(
+                        .on_hover_text(tr(
                             "Click, then press the new key. Esc cancels, Backspace clears.",
-                        )
+                        ))
                         .clicked()
                     {
                         self.capturing = if waiting { None } else { Some(slot) };
@@ -3091,13 +3159,50 @@ impl ShellApp {
             });
         }
         ui.label(
-            RichText::new("Keys work while the Club Voice window is focused. Side mouse buttons go back and forward between chats.")
+            RichText::new(tr("Keys work while the Club Voice window is focused. Side mouse buttons go back and forward between chats."))
                 .small()
                 .color(pal().dim),
         );
     }
 
-    /// Settings: interface size, message text size, voice and keys.
+    /// Language picker. "System" follows the computer's language and falls
+    /// back to English when it is neither English nor Russian.
+    fn language_row(&mut self, ui: &mut egui::Ui) {
+        let system = i18n::system();
+        let name = |choice: Option<Lang>| match choice {
+            None => trf("System ({0})", &[&system.native_name()]),
+            Some(lang) => lang.native_name().to_string(),
+        };
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.label(tr("Language")).on_hover_text(tr(
+                "Language of menus and messages. System follows your computer.",
+            ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("cv-language")
+                    .selected_text(name(self.language))
+                    .show_ui(ui, |ui| {
+                        for choice in [None, Some(Lang::En), Some(Lang::Ru)] {
+                            if ui
+                                .selectable_label(self.language == choice, name(choice))
+                                .clicked()
+                            {
+                                picked = Some(choice);
+                            }
+                        }
+                    });
+            });
+        });
+        if let Some(choice) = picked
+            && choice != self.language
+        {
+            self.language = choice;
+            i18n::set(choice.unwrap_or(system));
+            self.save_settings();
+        }
+    }
+
+    /// Settings: language, interface size, message text size, voice and keys.
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open || self.scale_preview.is_some() {
             return;
@@ -3106,9 +3211,9 @@ impl ShellApp {
         let modal = egui::Modal::new(egui::Id::unique("cv-settings")).frame(popup_frame()).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Settings").strong().size(18.0));
+                ui.label(RichText::new(tr("Settings")).strong().size(18.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
+                    if ui.button(tr("Close")).clicked() {
                         close = true;
                     }
                 });
@@ -3117,11 +3222,13 @@ impl ShellApp {
             ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 120.0).max(160.0)).show(ui, |ui| {
                 section(ui, "Appearance");
+                self.language_row(ui);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Interface size")
-                        .on_hover_text("Makes buttons, panels and their text bigger or smaller. You see a preview before it changes.");
+                    ui.label(tr("Interface size"))
+                        .on_hover_text(tr("Makes buttons, panels and their text bigger or smaller. You see a preview before it changes."));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Change...").on_hover_text("Pick a size and preview it").clicked() {
+                        if ui.button(tr("Change...")).on_hover_text(tr("Pick a size and preview it")).clicked() {
                             self.scale_preview = Some(self.scale);
                         }
                         ui.label(RichText::new(percent(self.scale)).color(pal().muted));
@@ -3129,9 +3236,9 @@ impl ShellApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Message text").on_hover_text("Size of chat messages only. Names and buttons follow the interface size.");
+                    ui.label(tr("Message text")).on_hover_text(tr("Size of chat messages only. Names and buttons follow the interface size."));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Reset").on_hover_text("Back to 14").clicked() {
+                        if ui.small_button(tr("Reset")).on_hover_text(tr("Back to 14")).clicked() {
                             self.message_size = settings::DEFAULT_MESSAGE_SIZE;
                             self.save_settings();
                         }
@@ -3142,32 +3249,32 @@ impl ShellApp {
                     });
                 });
                 egui::Frame::new().fill(pal().raised).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                    ui.label(RichText::new("Rotate to B after this round.").size(self.message_size).color(pal().text));
+                    ui.label(RichText::new(tr("Rotate to B after this round.")).size(self.message_size).color(pal().text));
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Theme").on_hover_text("Dark or light colours for the whole window.");
+                    ui.label(tr("Theme")).on_hover_text(tr("Dark or light colours for the whole window."));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mut light = self.light_theme;
-                        ui.selectable_value(&mut light, true, "Light");
-                        ui.selectable_value(&mut light, false, "Dark");
+                        ui.selectable_value(&mut light, true, tr("Light"));
+                        ui.selectable_value(&mut light, false, tr("Dark"));
                         if light != self.light_theme {
                             self.set_theme(ctx, light);
                         }
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Chat background").on_hover_text("A faint pattern behind the chat. Messages stay on plain bubbles.");
+                    ui.label(tr("Chat background")).on_hover_text(tr("A faint pattern behind the chat. Messages stay on plain bubbles."));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.checkbox(&mut self.chat_pattern, "Pattern").changed() {
+                        if ui.checkbox(&mut self.chat_pattern, tr("Pattern")).changed() {
                             self.save_settings();
                         }
                     });
                 });
                 section(ui, "Voice");
-                ui.label("Volume").on_hover_text("How loud everyone is for you.");
+                ui.label(tr("Volume")).on_hover_text(tr("How loud everyone is for you."));
                 self.volume_row(ui);
-                ui.label(RichText::new("Microphone, output and talk mode are under Devices in the bottom bar.").small().color(pal().dim));
+                ui.label(RichText::new(tr("Microphone, output and talk mode are under Devices in the bottom bar.")).small().color(pal().dim));
                 section(ui, "Keys");
                 self.keys_section(ui);
             });
@@ -3187,8 +3294,8 @@ impl ShellApp {
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("cv-scale")).frame(popup_frame()).show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.label(RichText::new("Interface size").strong().size(16.0));
-            ui.label(RichText::new("Pick a size. The preview shows it; the window changes when you press Save.").color(pal().muted));
+            ui.label(RichText::new(tr("Interface size")).strong().size(16.0));
+            ui.label(RichText::new(tr("Pick a size. The preview shows it; the window changes when you press Save.")).color(pal().muted));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 for step in settings::SCALES {
@@ -3205,21 +3312,21 @@ impl ShellApp {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 scale_preview(ui, rect, k, self.message_size);
             });
-            ui.label(RichText::new(format!("Preview at {}. Now: {}.", percent(pending), percent(self.scale))).small().color(pal().dim));
+            ui.label(RichText::new(trf("Preview at {0}. Now: {1}.", &[&percent(pending), &percent(self.scale)])).small().color(pal().dim));
             if pending > 1.25 {
-                ui.label(RichText::new("Large sizes need a bigger window; it grows if needed.").small().color(pal().dim));
+                ui.label(RichText::new(tr("Large sizes need a bigger window; it grows if needed.")).small().color(pal().dim));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let changed = (pending - self.scale).abs() > 0.001;
-                let b = egui::Button::new(RichText::new("Save").color(pal().on_accent).strong()).fill(pal().accent).min_size(Vec2::new(90.0, 30.0));
-                if ui.add_enabled(changed, b).on_disabled_hover_text("This is the size in use").clicked() {
+                let b = egui::Button::new(RichText::new(tr("Save")).color(pal().on_accent).strong()).fill(pal().accent).min_size(Vec2::new(90.0, 30.0));
+                if ui.add_enabled(changed, b).on_disabled_hover_text(tr("This is the size in use")).clicked() {
                     save = true;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     cancel = true;
                 }
-                if ui.button("100%").on_hover_text("Default size").clicked() {
+                if ui.button(tr("100%")).on_hover_text(tr("Default size")).clicked() {
                     pending = 1.0;
                 }
             });
@@ -3237,39 +3344,49 @@ impl ShellApp {
     }
 
     fn devices_menu(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Voice devices").strong().size(15.0));
+        ui.label(RichText::new(tr("Voice devices")).strong().size(15.0));
         ui.add_space(4.0);
         if self.live || self.disconnected.is_some() {
             self.real_devices(ui);
         } else {
-            ui.label(RichText::new("Microphone").color(pal().muted));
+            ui.label(RichText::new(tr("Microphone")).color(pal().muted));
             combo(ui, "cv-mic", &MICS, &mut self.mic_device);
             level_meter(ui, 0.35);
-            ui.add_enabled(false, egui::Button::new("Test microphone"))
-                .on_disabled_hover_text("Audio is not in this test build");
+            ui.add_enabled(false, egui::Button::new(tr("Test microphone")))
+                .on_disabled_hover_text(tr("Audio is not in this test build"));
             ui.add_space(6.0);
-            ui.label(RichText::new("Output").color(pal().muted));
+            ui.label(RichText::new(tr("Output")).color(pal().muted));
             combo(ui, "cv-out", &OUTPUTS, &mut self.out_device);
-            ui.add_enabled(false, egui::Button::new("Play test sound"))
-                .on_disabled_hover_text("Audio is not in this test build");
+            ui.add_enabled(false, egui::Button::new(tr("Play test sound")))
+                .on_disabled_hover_text(tr("Audio is not in this test build"));
         }
         section(ui, "How you talk");
         let before = self.talk_mode;
-        ui.radio_value(&mut self.talk_mode, TalkMode::PushToTalk, "Push to talk")
-            .on_hover_text("Others hear you only while you hold the talk key. Best in loud rooms.");
+        ui.radio_value(
+            &mut self.talk_mode,
+            TalkMode::PushToTalk,
+            tr("Push to talk"),
+        )
+        .on_hover_text(tr(
+            "Others hear you only while you hold the talk key. Best in loud rooms.",
+        ));
         ui.label(
-            RichText::new("Hold the talk key. Others hear you only while it is held.")
-                .small()
-                .color(pal().dim),
+            RichText::new(tr(
+                "Hold the talk key. Others hear you only while it is held.",
+            ))
+            .small()
+            .color(pal().dim),
         );
         ui.radio_value(
             &mut self.talk_mode,
             TalkMode::VoiceActivity,
-            "Voice activity",
+            tr("Voice activity"),
         )
-        .on_hover_text("Your mic sends whenever it is on. Mute it with the mic button or its key.");
+        .on_hover_text(tr(
+            "Your mic sends when you speak. Mute it with the mic button or its key.",
+        ));
         ui.label(
-            RichText::new("Your mic opens when you speak.")
+            RichText::new(tr("Your mic opens when you speak."))
                 .small()
                 .color(pal().dim),
         );
@@ -3283,9 +3400,11 @@ impl ShellApp {
         ui.add_space(4.0);
         if !self.live {
             ui.label(
-                RichText::new("Device choices are shown only; audio comes in a later build.")
-                    .small()
-                    .color(pal().dim),
+                RichText::new(tr(
+                    "Device choices are shown only; audio comes in a later build.",
+                ))
+                .small()
+                .color(pal().dim),
             );
         }
     }
@@ -3298,7 +3417,7 @@ impl ShellApp {
         }
         let Some(Ok((inputs, outputs))) = self.devices.clone() else {
             if let Some(Err(e)) = &self.devices {
-                ui.label(RichText::new(format!("Could not list devices: {e}")).color(pal().off));
+                ui.label(RichText::new(trf("Could not list devices: {0}", &[e])).color(pal().off));
             }
             return;
         };
@@ -3306,12 +3425,16 @@ impl ShellApp {
             ("Microphone", "cv-real-mic", &inputs, &mut self.mic_choice),
             ("Output", "cv-real-out", &outputs, &mut self.out_choice),
         ] {
-            ui.label(RichText::new(label).color(pal().muted));
+            ui.label(RichText::new(tr(label)).color(pal().muted));
             egui::ComboBox::from_id_salt(id)
                 .width(MENU_WIDTH - 8.0)
-                .selected_text(choice.clone().unwrap_or_else(|| "System default".into()))
+                .selected_text(
+                    choice
+                        .clone()
+                        .unwrap_or_else(|| tr("System default").into()),
+                )
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(choice, None, "System default");
+                    ui.selectable_value(choice, None, tr("System default"));
                     for d in list {
                         ui.selectable_value(choice, Some(d.clone()), d);
                     }
@@ -3319,13 +3442,13 @@ impl ShellApp {
         }
         if let Some(out) = &self.playback {
             ui.label(
-                RichText::new(format!("Playing through {out}"))
+                RichText::new(trf("Playing through {0}", &[out]))
                     .small()
                     .color(pal().dim),
             );
         }
         ui.label(
-            RichText::new("A new choice is used the next time you connect.")
+            RichText::new(tr("A new choice is used the next time you connect."))
                 .small()
                 .color(pal().dim),
         );
@@ -3339,38 +3462,38 @@ impl ShellApp {
             let mut cancel = false;
             let modal = egui::Modal::new(egui::Id::unique("cv-temp-room")).frame(popup_frame()).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new("Create a temporary room").strong().size(16.0));
-                ui.label(RichText::new("You move into it right away. It closes 5 minutes after the last person leaves.").color(pal().muted));
+                ui.label(RichText::new(tr("Create a temporary room")).strong().size(16.0));
+                ui.label(RichText::new(tr("You move into it right away. It closes 5 minutes after the last person leaves.")).color(pal().muted));
                 ui.add_space(8.0);
-                ui.label(RichText::new("Name").color(pal().muted));
+                ui.label(RichText::new(tr("Name")).color(pal().muted));
                 let r = ui.add(egui::TextEdit::singleline(&mut f.name).desired_width(f32::INFINITY).char_limit(48));
                 if r.changed() {
                     f.error = None;
                 }
-                ui.label(RichText::new("Password (optional)").color(pal().muted));
+                ui.label(RichText::new(tr("Password (optional)")).color(pal().muted));
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut f.password).password(!f.show).hint_text("Empty: anyone can join").desired_width(270.0));
+                    let r = ui.add(egui::TextEdit::singleline(&mut f.password).password(!f.show).hint_text(tr("Empty: anyone can join")).desired_width(270.0));
                     if r.changed() {
                         f.error = None;
                     }
-                    if ui.button(if f.show { "Hide" } else { "Show" }).clicked() {
+                    if ui.button(if f.show { tr("Hide") } else { tr("Show") }).clicked() {
                         f.show = !f.show;
                     }
                 });
-                ui.label(RichText::new("A password has 16 to 128 characters.").small().color(pal().dim));
+                ui.label(RichText::new(tr("A password has 16 to 128 characters.")).small().color(pal().dim));
                 if let Some(err) = &f.error {
                     ui.label(RichText::new(err).color(pal().off));
                 }
                 ui.add_space(8.0);
                 let blocker = if !model::room_name_ok(&f.name) {
-                    Some("Enter a name (up to 48 bytes)")
+                    Some(tr("Enter a name (up to 48 bytes)"))
                 } else if !model::room_password_ok(&f.password) {
-                    Some("The password needs 16 to 128 characters, or leave it empty")
+                    Some(tr("The password needs 16 to 128 characters, or leave it empty"))
                 } else {
                     None
                 };
                 ui.horizontal(|ui| {
-                    let create = egui::Button::new(RichText::new("Create").color(pal().on_accent).strong()).fill(pal().accent).min_size(Vec2::new(90.0, 30.0));
+                    let create = egui::Button::new(RichText::new(tr("Create")).color(pal().on_accent).strong()).fill(pal().accent).min_size(Vec2::new(90.0, 30.0));
                     let resp = ui.add_enabled(blocker.is_none(), create);
                     let resp = match blocker {
                         Some(b) => resp.on_disabled_hover_text(b),
@@ -3379,7 +3502,7 @@ impl ShellApp {
                     if resp.clicked() {
                         submit = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -3403,16 +3526,18 @@ impl ShellApp {
                 .show(ctx, |ui| {
                     ui.set_width(340.0);
                     ui.label(
-                        RichText::new(format!("Join {room_name}"))
+                        RichText::new(trf("Join {0}", &[&room_name]))
                             .strong()
                             .size(16.0),
                     );
-                    ui.label(RichText::new("This room asks for a password.").color(pal().muted));
+                    ui.label(
+                        RichText::new(tr("This room asks for a password.")).color(pal().muted),
+                    );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let edit = egui::TextEdit::singleline(&mut p.text)
                             .password(!p.show)
-                            .hint_text("Room password")
+                            .hint_text(tr("Room password"))
                             .desired_width(250.0);
                         let r = ui.add(edit);
                         if r.changed() {
@@ -3424,7 +3549,10 @@ impl ShellApp {
                         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             submit = true;
                         }
-                        if ui.button(if p.show { "Hide" } else { "Show" }).clicked() {
+                        if ui
+                            .button(if p.show { tr("Hide") } else { tr("Show") })
+                            .clicked()
+                        {
                             p.show = !p.show;
                         }
                     });
@@ -3433,9 +3561,9 @@ impl ShellApp {
                     }
                     if !self.live {
                         ui.label(
-                            RichText::new(format!(
-                                "Test build password: {}",
-                                model::DEMO_ROOM_PASSWORD
+                            RichText::new(trf(
+                                tr("Test build password: {0}"),
+                                &[&model::DEMO_ROOM_PASSWORD],
                             ))
                             .small()
                             .color(pal().dim),
@@ -3443,7 +3571,7 @@ impl ShellApp {
                     }
                     if p.listener {
                         ui.label(
-                            RichText::new("You join as listener. Your mic stays off.")
+                            RichText::new(tr("You join as listener. Your mic stays off."))
                                 .small()
                                 .color(pal().muted),
                         );
@@ -3453,7 +3581,7 @@ impl ShellApp {
                         if primary(ui, "Join").clicked() {
                             submit = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             cancel = true;
                         }
                     });
@@ -3474,17 +3602,17 @@ impl ShellApp {
         if let Some(c) = self.confirm.clone() {
             let (title, body, button) = match &c {
                 Confirm::Kick { name, .. } => (
-                    format!("Disconnect {name}?"),
-                    "They leave the server now and can reconnect right away. This build has no bans.".to_string(),
-                    "Disconnect",
+                    trf("Disconnect {0}?", &[name]),
+                    tr("They leave the server now and can reconnect right away. This build has no bans.").to_string(),
+                    tr("Disconnect"),
                 ),
                 Confirm::DeleteRoom { name, .. } => {
-                    (format!("Delete {name}?"), "The room and its chat are removed for everyone. This cannot be undone.".to_string(), "Delete room")
+                    (trf("Delete {0}?", &[name]), tr("The room and its chat are removed for everyone. This cannot be undone.").to_string(), tr("Delete room"))
                 }
                 Confirm::Disconnect => (
-                    format!("Disconnect from {}?", self.server_title()),
-                    "You leave voice and chat. You can reconnect from the same menu.".to_string(),
-                    "Disconnect",
+                    trf("Disconnect from {0}?", &[&self.server_title()]),
+                    tr("You leave voice and chat. You can reconnect from the same menu.").to_string(),
+                    tr("Disconnect"),
                 ),
             };
             let mut yes = false;
@@ -3498,7 +3626,7 @@ impl ShellApp {
                     ui.label(RichText::new(body).color(pal().muted));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             no = true;
                         }
                         let b =
@@ -3553,7 +3681,7 @@ impl ShellApp {
                                         if ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new("Close")
+                                                    RichText::new(tr("Close"))
                                                         .small()
                                                         .color(pal().muted),
                                                 )
@@ -3583,20 +3711,31 @@ impl ShellApp {
 
 fn people(n: usize) -> String {
     match n {
-        0 => "Nobody here".to_string(),
-        1 => "1 person".to_string(),
-        n => format!("{n} people"),
+        0 => tr("Nobody here").to_string(),
+        n => i18n::count(n, "person", "people"),
     }
 }
 
 fn role_name(role: Role) -> &'static str {
-    match role {
+    tr(match role {
         Role::Member => "Member",
         Role::RoomManager => "Room manager",
         Role::Moderator => "Moderator",
         Role::RoomManagerModerator => "Room manager and moderator",
         Role::Owner => "Owner",
-    }
+    })
+}
+
+/// `model::error_text` in the interface language.
+fn error_text(code: &str) -> (String, String) {
+    let (t, h) = model::error_text(code);
+    // Unknown codes come back with the code inside the sentence.
+    let title = if t == format!("The server refused the request ({code}).") {
+        trf("The server refused the request ({0}).", &[&code])
+    } else {
+        tr(&t).to_string()
+    };
+    (title, tr(&h).to_string())
 }
 
 fn popup_frame() -> egui::Frame {
@@ -3620,7 +3759,7 @@ fn section(ui: &mut egui::Ui, title: &str) {
         .hline(r.x_range(), r.center().y, Stroke::new(1.0, pal().line));
     ui.add_space(4.0);
     ui.label(
-        RichText::new(title.to_uppercase())
+        RichText::new(tr(title).to_uppercase())
             .small()
             .strong()
             .color(pal().dim),
@@ -3738,10 +3877,10 @@ fn toggle_row(ui: &mut egui::Ui, label: &str, caption: &str, on: &mut bool) -> b
 fn combo(ui: &mut egui::Ui, id: &str, items: &[&str], value: &mut usize) {
     egui::ComboBox::from_id_salt(id)
         .width(MENU_WIDTH - 8.0)
-        .selected_text(items[*value])
+        .selected_text(tr(items[*value]))
         .show_ui(ui, |ui| {
             for (i, item) in items.iter().enumerate() {
-                ui.selectable_value(value, i, *item);
+                ui.selectable_value(value, i, tr(item));
             }
         });
 }
@@ -3922,7 +4061,7 @@ fn scale_preview(ui: &egui::Ui, rect: egui::Rect, k: f32, message: f32) {
         pal().text,
     );
     let galley = p.layout_no_wrap(
-        "Rotate to B after this round.".into(),
+        tr("Rotate to B after this round.").into(),
         FontId::proportional(message * k),
         pal().text,
     );
@@ -3949,7 +4088,7 @@ fn scale_preview(ui: &egui::Ui, rect: egui::Rect, k: f32, message: f32) {
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
-            label,
+            tr(label),
             f(13.0),
             pal().text,
         );
@@ -4073,7 +4212,11 @@ fn chat_log(ui: &mut egui::Ui, lines: &[model::ChatLine], me: &str, message_size
                     let small = ui.style().text_styles[&egui::TextStyle::Small].clone();
                     let mut want = measure(&line.text, FontId::proportional(message_size));
                     if new_block {
-                        let who = if mine { "You" } else { line.author.as_str() };
+                        let who = if mine {
+                            tr("You")
+                        } else {
+                            line.author.as_str()
+                        };
                         want = want.max(
                             measure(who, body)
                                 + measure(&line.time, small)
@@ -4090,7 +4233,9 @@ fn chat_log(ui: &mut egui::Ui, lines: &[model::ChatLine], me: &str, message_size
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
                                     if mine {
-                                        ui.label(RichText::new("You").strong().color(pal().accent));
+                                        ui.label(
+                                            RichText::new(tr("You")).strong().color(pal().accent),
+                                        );
                                     } else {
                                         ui.label(
                                             RichText::new(&line.author).strong().color(pal().text),
@@ -4117,7 +4262,7 @@ fn chat_log(ui: &mut egui::Ui, lines: &[model::ChatLine], me: &str, message_size
 
 fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(
-        egui::Button::new(RichText::new(text).color(pal().on_accent).strong())
+        egui::Button::new(RichText::new(tr(text)).color(pal().on_accent).strong())
             .fill(pal().accent)
             .min_size(Vec2::new(90.0, 30.0)),
     )

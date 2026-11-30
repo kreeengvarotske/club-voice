@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::i18n::{tr, trf};
+
 use club_voice_client::headset::{self, DesktopAudioEvent, VoiceControls};
 use club_voice_client::online::{
     ChatEvent, OnlineConnection, RoomQuery, RoomUpdate, ServerAddress,
@@ -267,7 +269,7 @@ fn run(
     links: &Mutex<Option<Links>>,
 ) -> Result<(), Stage> {
     let target: ServerAddress = form.address.parse().map_err(|_| {
-        Stage::Join("Enter the server address, for example 192.168.1.20:40772.".into())
+        Stage::Join(tr("Enter the server address, for example 192.168.1.20:40772.").into())
     })?;
     let joined = match form.certificate {
         Some(certificate) => {
@@ -324,7 +326,7 @@ fn run(
                     ChatEvent::SendFailed => events.send(NetEvent::ChatRejected {
                         room: u32::MAX,
                         text: String::new(),
-                        reason: "A message could not be sent.".into(),
+                        reason: tr("A message could not be sent.").into(),
                     }),
                     ChatEvent::RoomsChanged => queries.rooms_changed(),
                 }
@@ -373,10 +375,10 @@ fn run(
                                 })
                                 .collect()),
                             Ok(Err(HistoryError::NotInRoom)) => {
-                                Err("History is only available in your current room.".into())
+                                Err(tr("History is only available in your current room.").into())
                             }
                             Ok(Err(HistoryError::Unavailable)) => {
-                                Err("This room keeps no history.".into())
+                                Err(tr("This room keeps no history.").into())
                             }
                             Err(error) => Err(error.to_string()),
                         };
@@ -396,19 +398,21 @@ fn run(
                         Ok(ChatSubmitReply::RoomUnavailable) => NetEvent::ChatRejected {
                             room,
                             text,
-                            reason: "The room changed or is gone. The message was not sent.".into(),
+                            reason: tr("The room changed or is gone. The message was not sent.")
+                                .into(),
                         },
                         Ok(ChatSubmitReply::InvalidMessage) => NetEvent::ChatRejected {
                             room,
                             text,
-                            reason: "The server refused this message.".into(),
+                            reason: tr("The server refused this message.").into(),
                         },
                         Err(_) => NetEvent::ChatRejected {
                             room,
                             text,
-                            reason:
-                                "Delivery was not confirmed. Check the chat before sending again."
-                                    .into(),
+                            reason: tr(
+                                "Delivery was not confirmed. Check the chat before sending again.",
+                            )
+                            .into(),
                         },
                     }),
                 }
@@ -452,7 +456,7 @@ fn run(
 fn convert(snapshot: &rooms::Snapshot) -> Result<(model::Snapshot, bool), String> {
     let bytes = rooms::encode(snapshot).map_err(|e| e.to_string())?;
     let parsed =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Unreadable room list: {e}"))?;
+        serde_json::from_slice(&bytes).map_err(|e| trf("Unreadable room list: {0}", &[&e]))?;
     Ok((parsed, snapshot.room_chat_submission))
 }
 
@@ -467,34 +471,37 @@ fn code_name(error: &rooms::Error) -> String {
 fn admission_text(error: &(dyn std::error::Error + 'static)) -> String {
     let text = error.to_string();
     if text.contains("password rejected") {
-        return "Wrong server password. Ask the server owner for the current one.".into();
+        return tr("Wrong server password. Ask the server owner for the current one.").into();
     }
     if text.contains("is full") {
-        return "The server is full. Try again later.".into();
+        return tr("The server is full. Try again later.").into();
     }
     if text.contains("invalid display name") {
-        return "Check your name (up to 48 bytes) and the server password (16 to 128 characters)."
-            .into();
+        return tr(
+            "Check your name (up to 48 bytes) and the server password (16 to 128 characters).",
+        )
+        .into();
     }
     let certificate = error.downcast_ref::<quinn::ConnectionError>().is_some_and(|e| {
         matches!(e, quinn::ConnectionError::TransportError(t) if matches!(u64::from(t.code), 0x12a | 0x130))
     }) || text.contains("certificate")
         || text.contains("UnknownIssuer");
     if certificate {
-        return "Could not verify the server. Choose the server's certificate file or .cvjoin invitation, or check that it is current. The password was not sent.".into();
+        return tr("Could not verify the server. Choose the server's certificate file or .cvjoin invitation, or check that it is current. The password was not sent.").into();
     }
     if text.contains("did not respond") || text.contains("timed out") {
-        return "The server did not answer. Check the address and that UDP port is open.".into();
+        return tr("The server did not answer. Check the address and that UDP port is open.")
+            .into();
     }
-    format!("Could not connect: {text}")
+    trf("Could not connect: {0}", &[&text])
 }
 
 fn session_text(error: &(dyn std::error::Error + 'static)) -> String {
     let text = error.to_string();
     if text.contains("stopped responding") {
-        "The server stopped responding.".into()
+        tr("The server stopped responding.").into()
     } else {
-        format!("The connection ended: {text}")
+        trf("The connection ended: {0}", &[&text])
     }
 }
 
@@ -504,16 +511,16 @@ pub fn read_certificate(path: &Path) -> Result<(Vec<u8>, Option<String>), String
     let invite_ext = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(invite::EXTENSION));
-    let file = fs::File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
+    let file = fs::File::open(path).map_err(|e| trf("Could not open the file: {0}", &[&e]))?;
     if invite_ext {
         let (address, certificate) = LocalInvite::read(file)
-            .map_err(|e| format!("Not a valid invitation: {e}"))?
+            .map_err(|e| trf("Not a valid invitation: {0}", &[&e]))?
             .into_parts();
         return Ok((certificate, Some(address.to_string())));
     }
-    let bytes = fs::read(path).map_err(|e| format!("Could not read the file: {e}"))?;
+    let bytes = fs::read(path).map_err(|e| trf("Could not read the file: {0}", &[&e]))?;
     if bytes.is_empty() || bytes.len() > 16 * 1024 {
-        return Err("This does not look like a server certificate (club-voice.der).".into());
+        return Err(tr("This does not look like a server certificate (club-voice.der).").into());
     }
     Ok((bytes, None))
 }
