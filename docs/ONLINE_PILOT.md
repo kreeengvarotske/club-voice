@@ -90,6 +90,22 @@ Before restarting, run the same command with `--check-config` before the bind ad
 
 Only one server process can write a state directory at a time. Use a separate `CLUB_VOICE_ROOMS_DIR` for each independent server. The `server.lock` file may remain after shutdown; the operating system releases the lock when its owner exits.
 
+### Public test with open admission
+
+Point a DNS name at the VPS, install a system-trusted certificate for that name, and allow inbound UDP 40772 on the host and provider firewall. Build the `online_host` example with `--features online` as below. On the host, use a dedicated writable state directory and enable open admission explicitly:
+
+```sh
+export CLUB_VOICE_OPEN_JOIN=1
+export CLUB_VOICE_OWNER_PASSWORD_FILE=/etc/club-voice/owner-password.txt
+export CLUB_VOICE_ROOMS_DIR=/var/lib/club-voice/rooms
+online_host --check-config 0.0.0.0:40772 /etc/club-voice/fullchain.pem /etc/club-voice/privkey.pem
+online_host 0.0.0.0:40772 /etc/club-voice/fullchain.pem /etc/club-voice/privkey.pem
+```
+
+Players use the DNS name and a nickname. They leave the server password field blank in a client that supports open admission. Protected rooms still have their own passwords and entry permissions. The owner password stays on the host.
+
+The supplied systemd service defaults to password-protected admission. To run it in open mode, add an override with `Environment=CLUB_VOICE_OPEN_JOIN=1`, clear the inherited `LoadCredential=` list, and re-add the owner password, certificate and private key entries. A private test can also use `CLUB_VOICE_OPEN_JOIN=1` with `--setup` and its `.cvjoin` file.
+
 For a certificate trusted by the player's operating system, enter the server hostname, display name and server password in the desktop client. The client uses UDP port 40772 when the address omits a port, or accepts an explicit `hostname:port`. It verifies the server certificate against system trust and checks the hostname entered by the player. For a private certificate, open **Private server certificate** and provide the DER file. Set a certificate name override when the address differs from the certificate name.
 
 ### Install as a Linux service
@@ -165,7 +181,7 @@ The same command with `--tone-peer` exchanges generated audio and opens no micro
 2. The encrypted reliable admission stream returns a fresh voice session ID. The relay accepts up to 32 simultaneous connections across the server, subject to the 16-person limit in each room. It verifies the sender's session ID on each voice packet, caps concurrent handshakes and discards nonconforming packets. The server also limits the handshake start rate and the incoming packet rate per connection.
 3. The headset path encodes microphone audio into 20 ms Opus frames. QUIC datagrams carry those frames without retransmitting lost audio. The server relays each frame to the other participants in the sender's room. Each client decodes speakers independently, applies local participant volume and limits the mixed signal when speakers overlap. Bounded playback queues discard stale audio and handle isolated loss.
 4. Heartbeats keep an idle room active. An acknowledged `quit` releases the seat immediately. A connection that stops sending datagrams expires after 15 seconds. A new connection and successful admission give the returning client a new session ID.
-5. Text uses reliable, encrypted QUIC streams on the same connection. The server forwards each message with the admitted sender's name to the other participants in the room. A message can contain up to 512 UTF-8 bytes. Persistent servers keep a bounded history for eligible rooms. The desktop client can read it from the **History** tab after entering the room.
+5. Text uses reliable, encrypted QUIC streams on the same connection. The server forwards each message with the admitted sender's name to the other participants in the room. A message can contain up to 512 UTF-8 bytes. Persistent servers retain the chat journal for each eligible room. The desktop client can read the latest messages from the **History** tab after entering the room.
 
 ## Rooms and permissions
 
@@ -187,7 +203,7 @@ Persistent hosts write successful staff moves, removals and changes to moderatio
 
 ### Chat history
 
-The server keeps up to 32 messages per eligible room in `chat/room-<id>.json` under the rooms directory. Each entry stores the server-verified sender, text and UTC time in Unix milliseconds. A player can read only the history of their current room and must still meet its entry permissions. A player who enters a room can read its recent history, including messages sent before their arrival. The owner role does not grant remote browsing of other rooms' history. Temporary rooms and hosts without persistent storage do not retain messages. Removing a room removes its history.
+The server appends every message in an eligible room to `chat/room-<id>.jsonl` under the rooms directory, separate from the moderation log. Each entry stores the server-verified sender, text and UTC time in Unix milliseconds. Existing `room-<id>.json` histories are read and migrated into the journal on the next message. The v5 history reply still returns up to 32 recent messages of the current room, including messages sent before the player joined. The player must meet the room's entry permissions. Temporary rooms and hosts without persistent storage do not retain messages. Removing a permanent room moves its files to `chat/archived`, outside player access. Include the journal files in backups and allow for their growth.
 
 Set `CLUB_VOICE_CHAT_HISTORY_ROOMS=0,3` to record and serve history only for room IDs 0 and 3. Leave the variable unset to enable history for all permanent rooms, or set `CLUB_VOICE_CHAT_HISTORY=0` to disable both recording and retrieval. Changing these settings does not erase old files. For a systemd deployment, add the environment variables in a service override and restart. The server operator can read the files and must keep the state directory and its backups private.
 

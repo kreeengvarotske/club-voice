@@ -238,7 +238,7 @@ impl OnlineConnection {
         name: &str,
         password: &str,
     ) -> Result<(Self, u64)> {
-        if !online::valid_name(name) || !online::valid_invite(password) {
+        if !online::valid_name(name) || !online::valid_admission_password(password) {
             return Err("invalid display name or online room password".into());
         }
         let request = JoinRequest {

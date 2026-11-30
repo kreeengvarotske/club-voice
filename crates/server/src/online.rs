@@ -163,8 +163,8 @@ impl OnlineHost {
         directory: Option<PathBuf>,
         exclusive: bool,
     ) -> Result<HostConfiguration> {
-        if !online::valid_invite(&password) {
-            return Err("online room password must be 16–128 bytes".into());
+        if !online::valid_admission_password(&password) {
+            return Err("server password must be empty for open admission or 16–128 bytes".into());
         }
         if owner_credential
             .as_ref()

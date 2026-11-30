@@ -34,12 +34,22 @@ async fn stop_host(control: Arc<OnlineHost>, worker: tokio::task::JoinHandle<()>
 }
 
 async fn join(endpoint: &Endpoint, address: SocketAddr, name: &str) -> (Connection, u64) {
+    let (connection, result) = admission(endpoint, address, name, ROOM).await;
+    (connection, online::admission_stream(&result).unwrap())
+}
+
+async fn admission(
+    endpoint: &Endpoint,
+    address: SocketAddr,
+    name: &str,
+    password: &str,
+) -> (Connection, Vec<u8>) {
     let connection = timeout(WAIT, endpoint.connect(address, "voice.test").unwrap())
         .await
         .unwrap()
         .unwrap();
     let (mut send, mut receive) = connection.open_bi().await.unwrap();
-    send.write_all(format!("{name}\0{ROOM}").as_bytes())
+    send.write_all(format!("{name}\0{password}").as_bytes())
         .await
         .unwrap();
     send.finish().unwrap();
@@ -47,7 +57,7 @@ async fn join(endpoint: &Endpoint, address: SocketAddr, name: &str) -> (Connecti
         .await
         .unwrap()
         .unwrap();
-    (connection, online::admission_stream(&result).unwrap())
+    (connection, result)
 }
 
 async fn request(connection: &Connection, request: Request) -> Reply {
@@ -111,7 +121,7 @@ fn client_endpoint(cert: Vec<u8>) -> Endpoint {
 }
 
 #[tokio::test]
-async fn guests_can_join_a_locked_temporary_room_without_writing_it_to_disk() {
+async fn open_admission_keeps_temporary_room_passwords_and_does_not_persist_them() {
     let cert = rcgen::generate_simple_self_signed(vec!["voice.test".into()]).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let endpoint = client_endpoint(cert.cert.der().to_vec());
@@ -119,7 +129,7 @@ async fn guests_can_join_a_locked_temporary_room_without_writing_it_to_disk() {
         "127.0.0.1:0".parse().unwrap(),
         cert.cert.der().to_vec(),
         cert.signing_key.serialize_der(),
-        ROOM.into(),
+        String::new(),
         None,
         directory.path().to_owned(),
     )
@@ -127,8 +137,10 @@ async fn guests_can_join_a_locked_temporary_room_without_writing_it_to_disk() {
     .with_temporary_rooms();
     let address = host.address().unwrap();
     let (host_control, host) = run_host(host);
-    let (first, first_id) = join(&endpoint, address, "Machine 1").await;
-    let (second, _) = join(&endpoint, address, "Machine 2").await;
+    let (first, accepted) = admission(&endpoint, address, "Machine 1", "").await;
+    let first_id = online::admission_stream(&accepted).unwrap();
+    let (second, accepted) = admission(&endpoint, address, "Machine 2", "").await;
+    assert!(online::admission_stream(&accepted).is_some());
     let Ok(snapshot) = request(
         &first,
         Request::CreateTemporary {
@@ -694,7 +706,7 @@ async fn history_is_room_scoped_and_survives_server_restart() {
         Err(online::HistoryError::NotInRoom)
     ));
     assert!(!directory.path().join("moderation.jsonl").exists());
-    assert!(directory.path().join("chat/room-3.json").is_file());
+    assert!(directory.path().join("chat/room-3.jsonl").is_file());
     stop_host(control, worker).await;
 
     let host = bind();
@@ -741,7 +753,7 @@ async fn history_is_room_scoped_and_survives_server_restart() {
         Err(online::HistoryError::NotInRoom)
     ));
     request(&reader, Request::Delete { room }).await.unwrap();
-    assert!(!directory.path().join("chat/room-3.json").exists());
+    assert!(!directory.path().join("chat/room-3.jsonl").exists());
     stop_host(control, worker).await;
 }
 

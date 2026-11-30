@@ -70,7 +70,7 @@ fn start(address: SocketAddr, secondary: Option<SocketAddr>) -> Result<OnlineHos
         secondary,
         certificate.clone(),
         fs::read(profile.join("server-key.der"))?,
-        read_secret(&password_path)?,
+        admission_password(|| read_secret(&password_path).map_err(Into::into))?,
         Some(read_secret(&owner_path)?),
         profile.join("rooms"),
     )?;
@@ -87,7 +87,11 @@ fn start(address: SocketAddr, secondary: Option<SocketAddr>) -> Result<OnlineHos
     }
     println!();
     println!("Client certificate file: {}", certificate_path.display());
-    println!("Server password file: {}", password_path.display());
+    if open_admission() {
+        println!("Server admission: open (no server password)");
+    } else {
+        println!("Server password file: {}", password_path.display());
+    }
     println!(
         "Owner password file (keep on the host): {}",
         owner_path.display()
@@ -139,6 +143,21 @@ pub(super) fn read_secret(path: &Path) -> io::Result<String> {
     Ok(fs::read_to_string(path)?
         .trim_end_matches(['\r', '\n'])
         .to_owned())
+}
+
+fn open_admission() -> bool {
+    env::var("CLUB_VOICE_OPEN_JOIN").as_deref() == Ok("1")
+}
+
+pub(super) fn admission_password(read: impl FnOnce() -> Result<String>) -> Result<String> {
+    if open_admission() {
+        return Ok(String::new());
+    }
+    let password = read()?;
+    if password.is_empty() {
+        return Err("Empty server password. Set CLUB_VOICE_OPEN_JOIN=1 to allow open admission.".into());
+    }
+    Ok(password)
 }
 
 fn password() -> io::Result<String> {

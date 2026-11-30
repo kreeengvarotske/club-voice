@@ -97,6 +97,10 @@ pub fn valid_invite(password: &str) -> bool {
     (16..=128).contains(&password.len()) && !password.contains('\0')
 }
 
+pub fn valid_admission_password(password: &str) -> bool {
+    password.is_empty() || valid_invite(password)
+}
+
 pub fn prompt_password() -> io::Result<String> {
     print!("Online server password: ");
     io::stdout().flush()?;
@@ -112,7 +116,7 @@ pub fn prompt_password() -> io::Result<String> {
 
 pub fn decode_join(bytes: &[u8]) -> Option<JoinRequest> {
     let (name, password) = std::str::from_utf8(bytes).ok()?.split_once('\0')?;
-    (valid_name(name) && valid_invite(password)).then(|| JoinRequest {
+    (valid_name(name) && valid_admission_password(password)).then(|| JoinRequest {
         display_name: name.into(),
         password: password.into(),
     })

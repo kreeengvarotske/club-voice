@@ -40,11 +40,13 @@ fn hosted_files(certificate: &str, key: &str, interactive: bool) -> Result<Hoste
             )
         })
     }
-    let password = match env::var_os("CLUB_VOICE_SERVER_PASSWORD_FILE") {
-        Some(path) => secret(Path::new(&path), "server password file")?,
-        None if interactive => club_voice_protocol::online::prompt_password()?,
-        None => return Err("Set CLUB_VOICE_SERVER_PASSWORD_FILE for --check-config.".into()),
-    };
+    let password = setup::admission_password(|| {
+        match env::var_os("CLUB_VOICE_SERVER_PASSWORD_FILE") {
+            Some(path) => Ok(secret(Path::new(&path), "server password file")?),
+            None if interactive => Ok(club_voice_protocol::online::prompt_password()?),
+            None => Err("Set CLUB_VOICE_SERVER_PASSWORD_FILE or CLUB_VOICE_OPEN_JOIN=1 for --check-config.".into()),
+        }
+    })?;
     let owner = env::var_os("CLUB_VOICE_OWNER_PASSWORD_FILE")
         .map(|path| secret(Path::new(&path), "owner password file"))
         .transpose()?;

@@ -11,7 +11,7 @@ use club_voice_protocol::online::{
     ChatLine, ChatSubmitReply, HistoryError, MAX_CHAT_BYTES,
     discovery::LOCAL_CERTIFICATE_NAME,
     invite::{self, LocalInvite},
-    valid_chat, valid_invite, valid_name,
+    valid_admission_password, valid_chat, valid_name,
 };
 #[path = "desktop/identity.rs"]
 mod identity;
@@ -734,8 +734,8 @@ impl Desktop {
                 return;
             }
         };
-        if !valid_name(&self.form.name) || !valid_invite(&self.form.password) {
-            self.error = Some("Enter a display name and the server password.".into());
+        if !valid_name(&self.form.name) || !valid_admission_password(&self.form.password) {
+            self.error = Some("Enter a display name and, if required, a valid server password.".into());
             return;
         }
         let path = self.form.certificate.trim().trim_matches('"');
@@ -876,7 +876,7 @@ impl Desktop {
             ui.label("Nickname");
             let nickname =
                 ui.add(egui::TextEdit::singleline(&mut self.form.name).desired_width(380.0));
-            ui.label("Server password");
+            ui.label("Server password (if required)");
             let password = ui.add(
                 egui::TextEdit::singleline(&mut self.form.password)
                     .password(true)

@@ -147,7 +147,7 @@ impl Rooms {
 
     pub fn admit(&mut self, id: u64, request: JoinRequest) -> Result<(), AdmissionError> {
         request.validate().map_err(AdmissionError::InvalidRequest)?;
-        if request.password != self.password {
+        if !self.password.is_empty() && request.password != self.password {
             return Err(AdmissionError::WrongPassword);
         }
         let slot = self.open_slot(LOBBY).ok_or(AdmissionError::ServerFull)?;
