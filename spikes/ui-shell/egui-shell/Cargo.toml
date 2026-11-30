@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 cv-ui-model = { path = "../model" }
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 # The server team's v5 client and protocol, pinned to their handoff snapshot
 # (branch codex/v5-team-handoff). `desktop` is the feature that exposes room
 # queries, history and confirmed room chat.
