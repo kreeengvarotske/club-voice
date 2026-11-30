@@ -433,6 +433,8 @@ struct ShellApp {
     chat_pending: Option<RoomId>,
     history_note: Option<String>,
     mic_pending: bool,
+    /// The mic was on when sound went off; sound on turns it back on.
+    mic_before_deafen: bool,
     audio_note: Option<String>,
     playback: Option<String>,
     devices: Option<Result<net::DeviceLists, String>>,
@@ -512,6 +514,7 @@ impl ShellApp {
             chat_pending: None,
             history_note: None,
             mic_pending: false,
+            mic_before_deafen: false,
             audio_note: None,
             playback: None,
             devices: None,
@@ -731,6 +734,7 @@ impl ShellApp {
                 self.local = LocalState::default();
                 // Explicit action only: the mic stays closed until you turn it on.
                 self.local.mic_on = false;
+                self.mic_before_deafen = false;
                 if let Some(s) = &self.online {
                     s.voice().set_peer_volume(self.output_volume);
                 }
@@ -1016,6 +1020,52 @@ impl ShellApp {
         }
     }
 
+    /// Mic button or key. Turning the mic on while sound is off turns sound
+    /// back on, as you cannot talk without hearing the reply.
+    fn mic_click(&mut self) {
+        let turning_on = !self.local.mic_on || self.listener;
+        if turning_on && !self.local.sound_on {
+            self.local.sound_on = true;
+            self.mic_before_deafen = false;
+            self.sync_voice_settings();
+        }
+        if self.live {
+            self.toggle_mic();
+        } else {
+            self.listener = false;
+            self.local.mic_on = turning_on;
+        }
+    }
+
+    /// Sound button. Sound off also turns the mic off; sound on brings the
+    /// mic back if it was on before.
+    fn sound_click(&mut self) {
+        if self.local.sound_on {
+            self.mic_before_deafen = self.local.mic_on && !self.listener;
+            if self.mic_before_deafen {
+                self.set_mic(false);
+            }
+            self.local.sound_on = false;
+        } else {
+            self.local.sound_on = true;
+            if std::mem::take(&mut self.mic_before_deafen) && self.room_allows_talk() {
+                self.set_mic(true);
+            }
+        }
+        self.sync_voice_settings();
+    }
+
+    fn set_mic(&mut self, on: bool) {
+        if on == self.local.mic_on {
+            return;
+        }
+        if self.live {
+            self.toggle_mic();
+        } else {
+            self.local.mic_on = on;
+        }
+    }
+
     fn toggle_mic(&mut self) {
         let Some(s) = &self.online else { return };
         let want = !self.local.mic_on || self.listener;
@@ -1235,12 +1285,7 @@ impl ShellApp {
             )
         });
         if mute && self.room_allows_talk() {
-            if self.live {
-                self.toggle_mic();
-            } else {
-                self.listener = false;
-                self.local.mic_on = !self.local.mic_on;
-            }
+            self.mic_click();
         }
         if up || down {
             let v = if up {
@@ -2593,55 +2638,48 @@ impl ShellApp {
                 }
                 ui.add_space(if compact { 8.0 } else { 24.0 });
                 let talking = room_allows && !self.listener && self.local.mic_on;
-                let mic = if self.mic_pending {
+                let mic_hint = if self.mic_pending {
                     tr("Mic...")
                 } else if talking {
                     tr("Mic on")
                 } else {
                     tr("Mic off")
                 };
-                let mic_color = if talking { pal().text } else { pal().off };
-                let button = egui::Button::new(RichText::new(mic).color(mic_color))
-                    .min_size(Vec2::new(button_w, 36.0));
-                let resp = ui
-                    .add_enabled(room_allows, button)
-                    .on_disabled_hover_text(tr("Only room managers can talk in this room"));
-                let resp = if self.listener {
-                    resp.on_hover_text(tr(
-                        "You joined as listener. Turning the mic on makes you a speaker.",
-                    ))
-                } else {
-                    resp
-                };
-                if resp.clicked() {
-                    if self.live {
-                        self.toggle_mic();
-                    } else if self.listener {
-                        self.listener = false;
-                        self.local.mic_on = true;
+                let icon_w = if compact { 44.0 } else { 52.0 };
+                let resp = icon_button(
+                    ui,
+                    room_allows,
+                    icon_w,
+                    paint_mic,
+                    talking,
+                    self.mic_pending,
+                );
+                let resp = resp
+                    .on_disabled_hover_text(tr("Only room managers can talk in this room"))
+                    .on_hover_text(if self.listener {
+                        tr("You joined as listener. Turning the mic on makes you a speaker.")
                     } else {
-                        self.local.mic_on = !self.local.mic_on;
-                    }
+                        mic_hint
+                    });
+                if resp.clicked() {
+                    self.mic_click();
                 }
-                let sound = if self.local.sound_on {
+                let sound_hint = if self.local.sound_on {
                     tr("Sound on")
                 } else {
                     tr("Sound off")
                 };
-                let sound_color = if self.local.sound_on {
-                    pal().text
-                } else {
-                    pal().off
-                };
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(sound).color(sound_color))
-                            .min_size(Vec2::new(button_w, 36.0)),
-                    )
-                    .clicked()
-                {
-                    self.local.sound_on = !self.local.sound_on;
-                    self.sync_voice_settings();
+                let resp = icon_button(
+                    ui,
+                    true,
+                    icon_w,
+                    paint_headphones,
+                    self.local.sound_on,
+                    false,
+                )
+                .on_hover_text(sound_hint);
+                if resp.clicked() {
+                    self.sound_click();
                 }
                 let mode = match self.talk_mode {
                     TalkMode::PushToTalk if self.local.ptt_down => {
@@ -4360,6 +4398,81 @@ fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
             .fill(pal().accent)
             .min_size(Vec2::new(90.0, 30.0)),
     ))
+}
+
+/// A square call-bar button with a painted icon; off draws a red slash.
+fn icon_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    w: f32,
+    icon: impl Fn(&egui::Painter, egui::Pos2, Color32),
+    on: bool,
+    pending: bool,
+) -> egui::Response {
+    let resp = ui.add_enabled(enabled, egui::Button::new("").min_size(Vec2::new(w, 36.0)));
+    let p = ui.painter();
+    let c = resp.rect.center();
+    let color = if !enabled || pending {
+        pal().dim
+    } else if on {
+        pal().text
+    } else {
+        pal().off
+    };
+    icon(p, c, color);
+    if !on {
+        let (a, b) = (c + Vec2::new(-9.0, -9.0), c + Vec2::new(9.0, 9.0));
+        let bg = if resp.hovered() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        };
+        p.line_segment([a, b], Stroke::new(4.0, bg));
+        p.line_segment(
+            [a, b],
+            Stroke::new(2.0, if enabled { pal().danger } else { pal().dim }),
+        );
+    }
+    resp
+}
+
+fn arc(c: egui::Pos2, r: f32, from: f32, to: f32) -> Vec<egui::Pos2> {
+    (0..=16)
+        .map(|i| {
+            let t = from + (to - from) * i as f32 / 16.0;
+            c + Vec2::new(t.cos(), t.sin()) * r
+        })
+        .collect()
+}
+
+fn paint_mic(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    let body = egui::Rect::from_center_size(c + Vec2::new(0.0, -3.5), Vec2::new(8.0, 13.0));
+    p.rect_stroke(
+        body,
+        CornerRadius::same(4),
+        stroke,
+        egui::StrokeKind::Middle,
+    );
+    p.add(egui::Shape::line(
+        arc(c + Vec2::new(0.0, -2.0), 7.0, 0.0, std::f32::consts::PI),
+        stroke,
+    ));
+    p.line_segment([c + Vec2::new(0.0, 5.0), c + Vec2::new(0.0, 9.0)], stroke);
+    p.line_segment([c + Vec2::new(-4.5, 9.0), c + Vec2::new(4.5, 9.0)], stroke);
+}
+
+fn paint_headphones(p: &egui::Painter, c: egui::Pos2, color: Color32) {
+    use std::f32::consts::PI;
+    let stroke = Stroke::new(1.8, color);
+    p.add(egui::Shape::line(
+        arc(c + Vec2::new(0.0, 1.0), 8.5, PI, 2.0 * PI),
+        stroke,
+    ));
+    for x in [-8.5, 8.5] {
+        let cup = egui::Rect::from_center_size(c + Vec2::new(x, 5.0), Vec2::new(5.0, 9.0));
+        p.rect_filled(cup, CornerRadius::same(2), color);
+    }
 }
 
 /// A button with its own fill loses egui's hover change, so light it up here:

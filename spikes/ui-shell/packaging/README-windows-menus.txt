@@ -23,11 +23,13 @@ How to run
 
 On a real server
   - Double-click a room to join it. Locked rooms ask for their password.
-  - The microphone stays off until you press "Mic off" in the bottom bar.
+  - The microphone stays off until you press the microphone button in the
+    bottom bar (a red slash means off).
     Push to talk: hold F8 while the Club Voice window is focused. Voice
     activity (Devices -> How you talk) sends when you speak above a
     set level (-45 dB) while the mic is on.
-  - "Sound on" switches what you hear on and off (deafen).
+  - The headphones button switches what you hear on and off. Sound off
+    also turns your microphone off; sound on brings it back.
   - Click a person: their volume for you, "Don't hear".
   - Server address at the top -> Disconnect. Reconnect comes back to the
     same server.

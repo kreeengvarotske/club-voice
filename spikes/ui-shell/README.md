@@ -62,7 +62,7 @@ c56ce1d (`desktop` feature), in `egui-shell/src/net.rs`:
   none, so that menu item is greyed with the reason.
 - Voice: `run_online_desktop_audio` with `voice_epoch`. The mic opens only
   when you press Mic. Push to talk is F8 while the window is focused; voice
-  activity sends speech above -45 dBFS (`set_activation_threshold`) while the mic is on. Sound off deafens; per-person volume
+  activity sends speech above -45 dBFS (`set_activation_threshold`) while the mic is on. Sound off (headphones button) deafens and turns the mic off until sound is back on. Mic and sound buttons are painted icons; per-person volume
   (0 to 100%) and "Don't hear" go to the voice engine.
 - Network and audio run on worker threads; the window only reads events.
 
