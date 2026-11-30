@@ -626,7 +626,7 @@ pub fn list_devices() -> Result<DeviceLists, String> {
 
 /// Server password limits from the contract, for the start form.
 pub fn password_ok(password: &str) -> bool {
-    proto::valid_invite(password)
+    proto::valid_admission_password(password)
 }
 
 pub fn name_ok(name: &str) -> bool {

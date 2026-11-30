@@ -221,6 +221,8 @@ const RU: &[(&str, &str)] = &[
     ("Your name", "Ваше имя"),
     ("How others see you", "Так вас увидят другие"),
     ("Server password", "Пароль сервера"),
+    ("Server password (optional)", "Пароль сервера (если требуется)"),
+    ("More connection options", "Дополнительные параметры подключения"),
     ("From the server owner", "Узнайте у владельца сервера"),
     ("Certificate or invitation (private server)", "Сертификат или приглашение (частный сервер)"),
     ("Drop club-voice.der or a .cvjoin file here", "Перетащите сюда club-voice.der или файл .cvjoin"),
