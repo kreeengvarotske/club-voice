@@ -1185,6 +1185,7 @@ version = "0.1.0"
 dependencies = [
  "club-voice-client",
  "club-voice-protocol",
+ "cpal",
  "cv-ui-model",
  "eframe 0.37.0",
  "quinn",

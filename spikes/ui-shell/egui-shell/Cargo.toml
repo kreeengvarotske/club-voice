@@ -20,6 +20,9 @@ serde_json = "1"
 # Interface language default. Already in this lockfile through Slint and iced;
 # no dependencies of its own on Windows, macOS or Linux.
 sys-locale = "0.3"
+# Headphone and echo tests play on their own output stream. Same version the
+# v5 client already uses, so no new crates.
+cpal = "0.18.2"
 
 [lints]
 workspace = true
