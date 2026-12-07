@@ -10,7 +10,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+mod admin;
 mod i18n;
+mod last_login;
+mod local_server;
 mod net;
 mod settings;
 
@@ -214,6 +217,29 @@ enum Action {
     InviteLink(RoomId),
     /// Demo only: ask someone to come to your room.
     InviteMember(MemberId),
+    /// Server management panel (owner and room managers).
+    CreateRoom {
+        name: String,
+        password: String,
+        parent: Option<RoomId>,
+        access: model::Access,
+    },
+    EditRoom {
+        room: RoomId,
+        name: String,
+        /// `None` keeps the current password; `Some("")` removes it.
+        password: Option<String>,
+        parent: Option<RoomId>,
+        access: model::Access,
+    },
+    Grant {
+        member: MemberId,
+        moderate: bool,
+        enabled: bool,
+    },
+    /// Start the built-in server and join it as owner.
+    HostServer(local_server::Reach),
+    StopServer,
 }
 
 /// A key with modifiers, pressed while the Club Voice window is focused.
@@ -427,6 +453,18 @@ struct ShellApp {
     join_error: Option<String>,
     /// Kept in memory only, for Reconnect.
     last_form: Option<net::JoinForm>,
+    /// Start screen details to remember once this connection succeeds.
+    pending_login: Option<last_login::LastLogin>,
+    /// Owner password typed on the start screen. Memory only, never saved.
+    owner_password: String,
+    /// Owner password used by the current connection (and Reconnect).
+    owner_auth: Option<String>,
+    /// The built-in server, while it runs.
+    local_server: Option<local_server::LocalServer>,
+    /// Start screen choice for the built-in server.
+    host_lan: bool,
+    host_ip: String,
+    admin: admin::AdminPanel,
     /// The server acknowledges room chat lines (`room_chat_submission`).
     chat_confirmed: bool,
     /// A room line waiting for the server's acknowledgement.
@@ -510,6 +548,15 @@ impl ShellApp {
             certificate_path: String::new(),
             join_error: None,
             last_form: None,
+            pending_login: None,
+            owner_password: String::new(),
+            owner_auth: None,
+            local_server: None,
+            host_lan: false,
+            host_ip: local_server::lan_address()
+                .map(|ip| ip.to_string())
+                .unwrap_or_default(),
+            admin: admin::AdminPanel::default(),
             chat_confirmed: false,
             chat_pending: None,
             history_note: None,
@@ -529,6 +576,12 @@ impl ShellApp {
             local: LocalState::default(),
         };
         app.load_settings();
+        if let Some(login) = last_login::LastLogin::load() {
+            app.address = login.address;
+            app.nickname = login.name;
+            app.server_name = login.server_name;
+            app.certificate_path = login.certificate_path;
+        }
         if app.options.demo {
             app.enter_demo();
         }
@@ -677,7 +730,71 @@ impl ShellApp {
             password: self.server_password.clone(),
             certificate,
         };
+        // The password is left out on purpose.
+        self.pending_login = Some(last_login::LastLogin {
+            address: form.address.clone(),
+            name: form.name.clone(),
+            server_name: self.server_name.trim().to_string(),
+            certificate_path: self.certificate_path.trim().to_string(),
+        });
+        self.owner_auth = (!self.owner_password.is_empty()).then(|| self.owner_password.clone());
         self.connect_with(form, ctx);
+    }
+
+    /// Start the built-in server (or reuse the running one) and join it as owner.
+    fn host_server(&mut self, reach: local_server::Reach) {
+        let Some(ctx) = self.ctx.clone() else { return };
+        if self.local_server.as_ref().is_some_and(|h| h.reach != reach) {
+            self.stop_server();
+        }
+        if self.local_server.is_none() {
+            match local_server::LocalServer::start(reach) {
+                Ok(h) => self.local_server = Some(h),
+                Err(e) => {
+                    self.join_error = Some(e);
+                    return;
+                }
+            }
+        }
+        let Some(info) = self.local_server.as_ref().map(|h| h.info.clone()) else {
+            return;
+        };
+        self.invite_room = None;
+        self.pending_login = None;
+        self.owner_auth = Some(info.owner_password.clone());
+        self.server_name = String::new();
+        let form = net::JoinForm {
+            address: info.address.to_string(),
+            name: self.nickname.trim().to_string(),
+            password: info.server_password.clone(),
+            certificate: Some(info.certificate.clone()),
+        };
+        self.address = form.address.clone();
+        self.connect_with(form, &ctx);
+    }
+
+    /// Stop the built-in server. Everyone on it is disconnected; rooms,
+    /// roles and chat stay in its folder for the next start.
+    fn stop_server(&mut self) {
+        let mine = self
+            .local_server
+            .as_ref()
+            .map(|h| h.info.address.to_string());
+        if mine.is_some()
+            && self.online.is_some()
+            && mine.as_deref() == self.last_form.as_ref().map(|f| f.address.as_str())
+        {
+            self.end_session(None);
+            self.disconnected = None;
+        }
+        if let Some(mut h) = self.local_server.take() {
+            h.stop();
+            self.toast(
+                tr("Your server stopped."),
+                tr("Rooms and chat are kept for the next start."),
+                false,
+            );
+        }
     }
 
     fn connect_with(&mut self, form: net::JoinForm, ctx: &egui::Context) {
@@ -728,6 +845,10 @@ impl ShellApp {
         use net::NetEvent as E;
         match event {
             E::Connected => {
+                // Only a connection that worked replaces the saved details.
+                if let Some(login) = self.pending_login.take() {
+                    login.save();
+                }
                 self.live = true;
                 self.connected = true;
                 self.demo = false;
@@ -737,10 +858,17 @@ impl ShellApp {
                 self.mic_before_deafen = false;
                 if let Some(s) = &self.online {
                     s.voice().set_peer_volume(self.output_volume);
+                    if let Some(credential) = self.owner_auth.clone() {
+                        s.control(
+                            net::Tag::Owner,
+                            net::Request::AuthenticateOwner { credential },
+                        );
+                    }
                 }
                 self.reset_conversations();
             }
             E::Failed(text) => {
+                self.pending_login = None;
                 self.online = None;
                 self.live = false;
                 self.join_error = Some(text);
@@ -873,6 +1001,16 @@ impl ShellApp {
                         }
                     }
                     Tag::CreateTemporary { .. } => self.temp_room_error(&code),
+                    Tag::CreateRoom { .. } | Tag::EditRoom { .. } if self.admin.form.is_some() => {
+                        let (t, h) = error_text(&code);
+                        if let Some(f) = &mut self.admin.form {
+                            f.error = Some(format!("{t} {h}"));
+                        }
+                    }
+                    Tag::Owner => {
+                        let (t, h) = error_text(&code);
+                        self.toast(trf("Owner password not accepted: {0}", &[&t]), h, true);
+                    }
                     Tag::Identify => {
                         // The session asks for the plain list by itself.
                         let (t, h) = error_text(&code);
@@ -956,6 +1094,36 @@ impl ShellApp {
                     tr("It closes 5 minutes after the last person leaves."),
                     false,
                 );
+            }
+            Tag::Owner => self.toast(
+                tr("You are the owner of this server."),
+                tr("Server settings are in the server menu."),
+                false,
+            ),
+            Tag::CreateRoom { name } => {
+                self.admin.form = None;
+                self.toast(trf("Created {0}.", &[&name]), "", false);
+            }
+            Tag::EditRoom { name } => {
+                self.admin.form = None;
+                self.toast(trf("Saved {0}.", &[&name]), "", false);
+            }
+            Tag::Grant {
+                name,
+                moderate,
+                enabled,
+            } => {
+                let what = if moderate {
+                    tr("moderate")
+                } else {
+                    tr("manage rooms")
+                };
+                let title = if enabled {
+                    trf("{0} can now {1}.", &[&name, &what])
+                } else {
+                    trf("{0} can no longer {1}.", &[&name, &what])
+                };
+                self.toast(title, "", false);
             }
             Tag::Refresh | Tag::Identify => {}
         }
@@ -1565,6 +1733,22 @@ impl ShellApp {
                     );
                     Ok(())
                 }
+                Action::CreateRoom { .. } | Action::EditRoom { .. } | Action::Grant { .. } => {
+                    self.toast(
+                        tr("Not saved in the demo."),
+                        tr("Connect to a server or start your own to manage rooms and roles."),
+                        false,
+                    );
+                    Ok(())
+                }
+                Action::HostServer(reach) => {
+                    self.host_server(reach);
+                    Ok(())
+                }
+                Action::StopServer => {
+                    self.stop_server();
+                    Ok(())
+                }
             };
             if let Err(code) = result {
                 self.error_toast(code);
@@ -1640,6 +1824,64 @@ impl ShellApp {
             }
             Action::InviteLink(room) => {
                 self.copy_invite(room);
+                return;
+            }
+            Action::CreateRoom {
+                name,
+                password,
+                parent,
+                access,
+            } => (
+                Tag::CreateRoom { name: name.clone() },
+                Request::Create {
+                    name,
+                    password,
+                    parent,
+                    access: wire_access(access),
+                },
+            ),
+            Action::EditRoom {
+                room,
+                name,
+                password,
+                parent,
+                access,
+            } => (
+                Tag::EditRoom { name: name.clone() },
+                Request::Edit {
+                    room,
+                    name,
+                    password,
+                    parent,
+                    access: wire_access(access),
+                },
+            ),
+            Action::Grant {
+                member,
+                moderate,
+                enabled,
+            } => (
+                Tag::Grant {
+                    name: name_of(self, member),
+                    moderate,
+                    enabled,
+                },
+                Request::Grant {
+                    member,
+                    privilege: if moderate {
+                        net::Privilege::Moderate
+                    } else {
+                        net::Privilege::ManageRooms
+                    },
+                    enabled,
+                },
+            ),
+            Action::HostServer(reach) => {
+                self.host_server(reach);
+                return;
+            }
+            Action::StopServer => {
+                self.stop_server();
                 return;
             }
             Action::ExitDemo | Action::InviteMember(_) => return,
@@ -2129,6 +2371,14 @@ impl ShellApp {
                                     .desired_width(f32::INFINITY),
                             )
                             .on_hover_text(tr("A private server proves who it is with this file. Leave empty for a hosted server with a public certificate."));
+                            ui.label(RichText::new(tr("Owner password (optional)")).color(pal().muted));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.owner_password)
+                                    .password(true)
+                                    .hint_text(tr("Only for the server owner"))
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .on_hover_text(tr("Sent after you join to get owner rights. Never saved."));
                         });
                 });
                 ui.add_space(6.0);
@@ -2178,6 +2428,7 @@ impl ShellApp {
                         .color(pal().dim),
                     );
                 }
+                self.host_section(ui, connecting);
                 section(ui, "Or look around first");
                 ui.label(
                     RichText::new(tr("The demo is a made-up club with test people in rooms. Try the menus, passwords and moderation. Nothing leaves your PC."))
@@ -2205,6 +2456,92 @@ impl ShellApp {
                     self.enter_demo();
                 }
             }
+        }
+    }
+
+    /// Start screen: run the built-in server and join it as owner.
+    fn host_section(&mut self, ui: &mut egui::Ui, connecting: bool) {
+        section(ui, "Or start your own server");
+        if let Some(h) = &self.local_server {
+            let addr = h.info.address.to_string();
+            ui.label(
+                RichText::new(trf("Your server is running at {0}.", &[&addr])).color(pal().muted),
+            );
+            ui.horizontal(|ui| {
+                let reach = h.reach;
+                if ui
+                    .add_enabled(
+                        !connecting && net::name_ok(self.nickname.trim()),
+                        egui::Button::new(tr("Join it again")),
+                    )
+                    .clicked()
+                {
+                    self.pending.push(Action::HostServer(reach));
+                }
+                if ui.button(tr("Stop server")).clicked() {
+                    self.pending.push(Action::StopServer);
+                }
+            });
+            return;
+        }
+        ui.label(
+            RichText::new(tr("Runs a real server inside this app and joins you as its owner. Rooms, roles and chat are kept for the next start."))
+                .color(pal().muted),
+        );
+        ui.radio_value(&mut self.host_lan, false, tr("Only this computer"));
+        ui.radio_value(
+            &mut self.host_lan,
+            true,
+            tr("Local network: invite another computer"),
+        );
+        let lan_ip = self.host_ip.trim().parse::<std::net::Ipv4Addr>().ok();
+        if self.host_lan {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("This computer's address")).color(pal().muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.host_ip)
+                        .hint_text("192.168.1.20")
+                        .desired_width(140.0),
+                );
+            });
+            ui.label(
+                RichText::new(tr("Windows may ask to allow Club Voice on the network. Allow it for private networks."))
+                    .small()
+                    .color(pal().dim),
+            );
+        }
+        let blocker = if connecting {
+            Some(tr("Connecting..."))
+        } else if !net::name_ok(self.nickname.trim()) {
+            Some(tr("Enter your name (up to 48 bytes)"))
+        } else if self.host_lan && !lan_ip.is_some_and(local_server::lan_ok) {
+            Some(tr(
+                "Enter this computer's local network address, such as 192.168.1.20",
+            ))
+        } else {
+            None
+        };
+        ui.add_space(4.0);
+        let resp = lit(ui.add_enabled(
+            blocker.is_none(),
+            egui::Button::new(
+                RichText::new(tr("Start server and join"))
+                    .strong()
+                    .color(pal().on_accent),
+            )
+            .fill(pal().accent)
+            .min_size(Vec2::new(110.0, 30.0)),
+        ));
+        let resp = match blocker {
+            Some(b) => resp.on_disabled_hover_text(b),
+            None => resp,
+        };
+        if resp.clicked() {
+            let reach = match (self.host_lan, lan_ip) {
+                (true, Some(ip)) => local_server::Reach::Lan(ip),
+                _ => local_server::Reach::ThisPc,
+            };
+            self.pending.push(Action::HostServer(reach));
         }
     }
 
@@ -2837,13 +3174,32 @@ impl ShellApp {
             self.pending_dm = Some(id);
         }
         section(ui, "Only for you");
-        // The live voice engine plays people at up to 100%.
+        // The live voice engine plays people at up to 100% until the server
+        // team's client library allows more; the demo shows the full range.
         let max_vol = if self.live { 100 } else { 200 };
         let mut vol = (self.local.volume_of(id) as u32).min(max_vol);
+        let mut muted = self.local.locally_muted.contains(&id);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Volume")).color(pal().text));
+            ui.label(RichText::new(tr("Participant volume")).color(pal().text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{vol}%")).color(if vol == 100 {
+                let mute = ui
+                    .selectable_label(muted, if muted { tr("Muted") } else { tr("Mute") })
+                    .on_hover_text(trf(
+                        "Only for you: {0} is not told and can still hear you.",
+                        &[&name],
+                    ));
+                if mute.clicked() {
+                    muted = !muted;
+                    if muted {
+                        self.local.locally_muted.insert(id);
+                    } else {
+                        self.local.locally_muted.remove(&id);
+                    }
+                    self.sync_voice_settings();
+                }
+                ui.label(RichText::new(format!("{vol}%")).color(if muted {
+                    pal().dim
+                } else if vol == 100 {
                     pal().muted
                 } else {
                     pal().accent
@@ -2852,18 +3208,22 @@ impl ShellApp {
         });
         ui.spacing_mut().slider_width = MENU_WIDTH - 8.0;
         if ui
-            .add(egui::Slider::new(&mut vol, 0..=max_vol).show_value(false))
+            .add_enabled(
+                !muted,
+                egui::Slider::new(&mut vol, 0..=max_vol).show_value(false),
+            )
             .changed()
         {
             self.local.set_volume(id, vol as u8);
             self.sync_voice_settings();
         }
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(trf("Changes how loud {0} is for you only.", &[&name]))
-                    .small()
-                    .color(pal().dim),
-            );
+            let note = if self.live {
+                trf("Changes how loud {0} is for you only. Up to 200% needs an update of the voice library.", &[&name])
+            } else {
+                trf("Changes how loud {0} is for you only.", &[&name])
+            };
+            ui.add(egui::Label::new(RichText::new(note).small().color(pal().dim)).wrap());
         });
         if menu_item(
             ui,
@@ -2873,20 +3233,6 @@ impl ShellApp {
             false,
         ) {
             self.local.set_volume(id, 100);
-            self.sync_voice_settings();
-        }
-        let mut muted = self.local.locally_muted.contains(&id);
-        if toggle_row(
-            ui,
-            &trf("Don't hear {0}", &[&name]),
-            tr("They are not told and can still hear you."),
-            &mut muted,
-        ) {
-            if muted {
-                self.local.locally_muted.insert(id);
-            } else {
-                self.local.locally_muted.remove(&id);
-            }
             self.sync_voice_settings();
         }
 
@@ -2966,6 +3312,21 @@ impl ShellApp {
             self.confirm = Some(Confirm::Kick { member: id, name });
             self.close_popover();
         }
+        let needs_server = Some(tr("Needs server support. Requested from the server team."));
+        let _ = menu_item(
+            ui,
+            tr("Server mute"),
+            Some(tr("Nobody on the server hears them until you lift it")),
+            blocked.or(needs_server),
+            false,
+        );
+        let _ = menu_item(
+            ui,
+            tr("Ban..."),
+            Some(tr("For a time or for good, with a reason")),
+            blocked.or(needs_server),
+            true,
+        );
     }
 
     fn room_menu(&mut self, ui: &mut egui::Ui, id: RoomId) {
@@ -3111,6 +3472,8 @@ impl ShellApp {
                 self.pending.push(Action::CopyInvite);
                 self.close_popover();
             }
+            self.server_admin_items(ui);
+            self.own_server_items(ui);
             ui.add_space(4.0);
             ui.separator();
             if menu_item(
@@ -3143,6 +3506,7 @@ impl ShellApp {
             self.pending.push(Action::CopyInvite);
             self.close_popover();
         }
+        self.server_admin_items(ui);
         section(ui, "Saved servers");
         let _ = menu_item(
             ui,
@@ -3185,6 +3549,69 @@ impl ShellApp {
             }
         } else if menu_item(ui, tr("Reconnect"), None, None, false) {
             self.pending.push(Action::Reconnect);
+            self.close_popover();
+        }
+    }
+
+    /// "Server settings..." for the owner, room managers and moderators.
+    fn server_admin_items(&mut self, ui: &mut egui::Ui) {
+        if !admin::can_open(self.snap().role) {
+            return;
+        }
+        if menu_item(
+            ui,
+            tr("Server settings..."),
+            Some(tr("Rooms, room access and roles")),
+            None,
+            false,
+        ) {
+            self.admin.open = true;
+            self.close_popover();
+        }
+    }
+
+    /// Invitation and Stop for the server started from this window.
+    fn own_server_items(&mut self, ui: &mut egui::Ui) {
+        let Some(info) = self.local_server.as_ref().map(|h| h.info.clone()) else {
+            return;
+        };
+        section(ui, "Your server");
+        if let Some(path) = &info.invitation {
+            if menu_item(
+                ui,
+                tr("Copy invitation file path"),
+                Some(tr("Send this .cvjoin file to the other computer")),
+                None,
+                false,
+            ) {
+                ui.ctx().copy_text(path.display().to_string());
+                self.toast(
+                    tr("Invitation path copied."),
+                    tr("The other computer opens the file in Club Voice and enters the server password."),
+                    false,
+                );
+                self.close_popover();
+            }
+        }
+        if menu_item(
+            ui,
+            tr("Copy server password"),
+            Some(tr("Others need it to join")),
+            None,
+            false,
+        ) {
+            ui.ctx().copy_text(info.server_password.clone());
+            self.toast(tr("Server password copied."), "", false);
+            self.close_popover();
+        }
+        if menu_item(
+            ui,
+            tr("Stop server"),
+            Some(tr("Everyone is disconnected. Rooms and chat are kept.")),
+            None,
+            true,
+        ) {
+            self.pending.push(Action::StopServer);
             self.close_popover();
         }
     }
@@ -3846,6 +4273,13 @@ fn people(n: usize) -> String {
     }
 }
 
+fn wire_access(a: model::Access) -> net::RoomAccess {
+    net::RoomAccess {
+        manager_entry: a.manager_entry,
+        manager_voice: a.manager_voice,
+    }
+}
+
 fn role_name(role: Role) -> &'static str {
     tr(match role {
         Role::Member => "Member",
@@ -3953,6 +4387,7 @@ fn menu_item(
     enabled && resp.clicked()
 }
 
+#[allow(dead_code)]
 fn toggle_row(ui: &mut egui::Ui, label: &str, caption: &str, on: &mut bool) -> bool {
     let w = ui.available_width();
     let label_g = ui.painter().layout(
@@ -4619,6 +5054,7 @@ impl eframe::App for ShellApp {
         }
         self.dialogs(&ctx);
         self.settings_window(&ctx);
+        self.admin_window(&ctx);
         self.scale_dialog(&ctx);
         self.apply();
         self.note_chat();
