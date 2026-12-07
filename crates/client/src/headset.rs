@@ -17,7 +17,7 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4, UdpSocket},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -60,6 +60,8 @@ struct State {
     running: AtomicBool,
     muted: AtomicBool,
     activation_floor: AtomicU64,
+    /// Microphone volume minus 100 percent, so the default state is 100%.
+    microphone_gain_delta: AtomicI64,
     deafened: AtomicBool,
     peer_attenuation: AtomicU64,
     meter_enabled: AtomicBool,
@@ -126,13 +128,15 @@ where
             activation_hold = 0;
             return;
         }
+        let gain = (100 + state.microphone_gain_delta.load(Relaxed)) as f32 / 100.0;
         while samples.len() >= channels {
             let count = (N - pos).min(samples.len() / channels);
             let (block, remaining) = samples.split_at(count * channels);
             let output = &mut frame[pos..pos + count];
             if channels == 1 {
                 for (target, sample) in output.iter_mut().zip(block) {
-                    *target = (sample.to_sample::<f32>() * 32767.0) as i16;
+                    *target =
+                        ((sample.to_sample::<f32>() * gain).clamp(-1.0, 1.0) * 32767.0) as i16;
                 }
             } else {
                 for (target, sample) in output.iter_mut().zip(block.chunks_exact(channels)) {
@@ -140,7 +144,7 @@ where
                         .iter()
                         .map(|sample| sample.to_sample::<f32>())
                         .sum::<f32>();
-                    *target = (mono / channels as f32 * 32767.0) as i16;
+                    *target = ((mono / channels as f32 * gain).clamp(-1.0, 1.0) * 32767.0) as i16;
                 }
             }
             pos += count;
@@ -1206,6 +1210,14 @@ impl VoiceControls {
         self.state.activation_floor.store(floor, Relaxed);
     }
 
+    /// Microphone volume for what others hear, 0 to 200 percent. It applies
+    /// before voice activity and the level meter, and clips at full scale.
+    pub fn set_microphone_gain(&self, percent: u8) {
+        self.state
+            .microphone_gain_delta
+            .store(i64::from(percent.min(200)) - 100, Relaxed);
+    }
+
     pub fn set_deafened(&self, deafened: bool) {
         self.state.deafened.store(deafened, Relaxed);
     }
@@ -1998,6 +2010,39 @@ mod tests {
         assert!(first[..N / 2].iter().all(|&sample| sample == 16383));
         assert!(first[N / 2..].iter().all(|&sample| sample == -16383));
         assert!(second.iter().all(|&sample| sample == -16383));
+    }
+
+    #[test]
+    fn microphone_gain_scales_clips_and_defaults_to_unity() {
+        let (controls, _done) = VoiceControls::new();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut record = capture(1, tx, controls.state.clone());
+        record(&[0.25; N]);
+        assert!(rx.try_recv().unwrap().1.iter().all(|&v| v == 8191));
+        controls.set_microphone_gain(200);
+        record(&[0.25; N]);
+        assert!(rx.try_recv().unwrap().1.iter().all(|&v| v == 16383));
+        record(&[0.75; N]);
+        assert!(rx.try_recv().unwrap().1.iter().all(|&v| v == 32767));
+        controls.set_microphone_gain(0);
+        record(&[0.75; N]);
+        assert!(rx.try_recv().unwrap().1.iter().all(|&v| v == 0));
+        controls.set_microphone_gain(255);
+        record(&[0.25; N]);
+        assert!(rx.try_recv().unwrap().1.iter().all(|&v| v == 16383));
+    }
+
+    #[test]
+    fn microphone_gain_applies_before_voice_activity() {
+        let (controls, _done) = VoiceControls::new();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut record = capture(1, tx, controls.state.clone());
+        controls.set_activation_threshold(Some(-20));
+        record(&[0.06; N]);
+        assert!(rx.try_recv().is_err(), "-24 dBFS stays below -20");
+        controls.set_microphone_gain(200);
+        record(&[0.06; N]);
+        assert!(rx.try_recv().is_ok(), "doubled to -18 dBFS opens the gate");
     }
 
     #[test]
