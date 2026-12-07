@@ -78,6 +78,7 @@ impl AudioCheck {
         mic: Option<String>,
         output: Option<String>,
         volume: u8,
+        mic_volume: u8,
         ctx: egui::Context,
     ) -> Self {
         let check = Self {
@@ -95,12 +96,13 @@ impl AudioCheck {
         );
         thread::spawn(move || {
             let gain = f32::from(volume.min(100)) / 100.0;
+            let mic_gain = f32::from(mic_volume) / 100.0;
             let result = match kind {
                 Kind::Headphones => play_tones(output.as_deref(), gain, &stop, &phase, &ctx),
                 Kind::Echo => echo(
                     mic.as_deref(),
                     output.as_deref(),
-                    gain,
+                    (gain, mic_gain),
                     &stop,
                     &phase,
                     &peak,
@@ -202,6 +204,13 @@ impl ToneSequence {
             _ => [s, s],
         };
         Some((frame, phase))
+    }
+}
+
+/// Mic volume on a recording, clipped like the voice engine clips.
+pub fn apply_gain(samples: &mut [f32], gain: f32) {
+    for s in samples {
+        *s = (*s * gain).clamp(-1.0, 1.0);
     }
 }
 
@@ -362,7 +371,7 @@ fn play_tones(
 fn echo(
     mic: Option<&str>,
     output: Option<&str>,
-    gain: f32,
+    (gain, mic_gain): (f32, f32),
     stop: &AtomicBool,
     phase: &AtomicU8,
     peak: &Arc<AtomicU64>,
@@ -370,7 +379,8 @@ fn echo(
 ) -> Result<()> {
     phase.store(Phase::Recording as u8, Relaxed);
     ctx.request_repaint();
-    let (recording, rate) = record(mic, stop, peak, ctx)?;
+    let (mut recording, rate) = record(mic, stop, peak, ctx)?;
+    apply_gain(&mut recording, mic_gain);
     peak.store(0, Relaxed);
     if stop.load(Relaxed) {
         return Ok(());
@@ -506,6 +516,15 @@ mod tests {
         while let Some((f, _)) = quiet.next_frame() {
             assert_eq!(f, [0.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn mic_gain_scales_and_clips() {
+        let mut s = [0.1, -0.3, 0.8];
+        apply_gain(&mut s, 2.0);
+        assert_eq!(s, [0.2, -0.6, 1.0]);
+        apply_gain(&mut s, 0.0);
+        assert_eq!(s, [0.0, -0.0, 0.0]);
     }
 
     #[test]

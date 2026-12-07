@@ -202,6 +202,8 @@ const RU: &[(&str, &str)] = &[
     ("Below the voice activity mark.", "Ниже порога активации голосом."),
     ("Click or drag to move the mark.", "Нажмите или перетащите, чтобы сдвинуть отметку."),
     ("Mic sensitivity", "Чувствительность микрофона"),
+    ("Mic volume", "Громкость микрофона"),
+    ("How loud your voice is for others. Above 100% boosts a quiet mic.", "Насколько громко вас слышат другие. Выше 100% усиливает тихий микрофон."),
     ("Higher: quieter sounds open the mic. Lower: only loud speech does. Use Test microphone to check.", "Выше — микрофон включают и тихие звуки. Ниже — только громкая речь. Проверьте кнопкой «Проверить микрофон»."),
     ("Used with voice activity.", "Работает при активации голосом."),
     ("Mic opens above {0} dB.", "Микрофон включается выше {0} дБ."),

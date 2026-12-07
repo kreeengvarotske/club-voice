@@ -446,6 +446,8 @@ struct ShellApp {
     audio_check: Option<audio_check::AudioCheck>,
     /// Voice activity threshold in dBFS: the mic sensitivity setting.
     vad_db: i32,
+    /// Mic volume in percent, 0 to 200: how loud others hear you.
+    mic_volume: u8,
     /// Voice frames sent so far, to light your own ring while you talk.
     last_sent: u64,
     sending_until: Option<std::time::Instant>,
@@ -528,6 +530,7 @@ impl ShellApp {
             mic_test: None,
             audio_check: None,
             vad_db: VOICE_ACTIVITY_DB,
+            mic_volume: 100,
             last_sent: 0,
             sending_until: None,
             out_choice: None,
@@ -1017,6 +1020,7 @@ impl ShellApp {
         // while the key is held. Both are atomic stores, cheap every frame.
         let gate = (self.talk_mode == TalkMode::VoiceActivity).then_some(self.vad_db);
         s.voice().set_activation_threshold(gate);
+        s.voice().set_microphone_gain(self.mic_volume);
         // Your own ring: lit while the engine is sending your voice. v5
         // reports no per-person levels for others yet.
         let me = self.snap().member_id;
@@ -1179,6 +1183,7 @@ impl ShellApp {
         LIGHT_THEME.store(st.light_theme, std::sync::atomic::Ordering::Relaxed);
         self.output_volume = st.output_volume;
         self.vad_db = st.voice_activity_db;
+        self.mic_volume = st.mic_volume;
         self.talk_mode = if st.voice_activity {
             TalkMode::VoiceActivity
         } else {
@@ -1200,6 +1205,7 @@ impl ShellApp {
             output_volume: self.output_volume,
             voice_activity: self.talk_mode == TalkMode::VoiceActivity,
             voice_activity_db: self.vad_db,
+            mic_volume: self.mic_volume,
             light_theme: self.light_theme,
             chat_pattern: self.chat_pattern,
             keys: BindSlot::ALL
@@ -3477,6 +3483,8 @@ impl ShellApp {
         if self.talk_mode != before {
             self.save_settings();
         }
+        section(ui, "Microphone");
+        self.mic_volume_row(ui);
         self.sensitivity_row(ui);
         section(ui, "Volume");
         self.volume_row(ui);
@@ -3562,7 +3570,9 @@ impl ShellApp {
             };
         }
         let Some(test) = &self.mic_test else { return };
-        let level = peak_db(test.peak());
+        // The engine applies mic volume before voice activity, so the bar
+        // shows the level after it.
+        let level = peak_db(apply_mic_volume(test.peak(), self.mic_volume));
         let (finished, error) = (test.finished(), test.error());
         // The bar doubles as the sensitivity control: click or drag to move
         // the mark.
@@ -3606,6 +3616,34 @@ impl ShellApp {
 
     fn set_vad_db(&mut self, db: i32) {
         self.vad_db = db.clamp(MIN_VAD_DB, MAX_VAD_DB);
+    }
+
+    /// Mic volume: how loud your voice is for others, 0 to 200%.
+    fn mic_volume_row(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(tr("Mic volume")).color(pal().muted));
+        let mut v = u32::from(self.mic_volume);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(80.0);
+            let r = ui
+                .add(
+                    egui::Slider::new(&mut v, 0..=u32::from(settings::MAX_MIC_VOLUME))
+                        .show_value(false),
+                )
+                .on_hover_text(tr(
+                    "How loud your voice is for others. Above 100% boosts a quiet mic.",
+                ));
+            if r.changed() {
+                self.mic_volume = v as u8;
+            }
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                self.save_settings();
+            }
+            ui.label(RichText::new(format!("{v}%")).color(if v == 100 {
+                pal().muted
+            } else {
+                pal().accent
+            }));
+        });
     }
 
     /// Mic sensitivity: where voice activity opens the mic. Further right
@@ -3677,6 +3715,7 @@ impl ShellApp {
                             self.mic_choice.clone(),
                             self.out_choice.clone(),
                             self.output_volume,
+                            self.mic_volume,
                             ui.ctx().clone(),
                         ))
                     };
@@ -4151,6 +4190,11 @@ fn combo(ui: &mut egui::Ui, id: &str, items: &[&str], value: &mut usize) {
 /// The engine's voice activity range, in dBFS.
 const MIN_VAD_DB: i32 = *settings::VOICE_ACTIVITY_DB_RANGE.start();
 const MAX_VAD_DB: i32 = *settings::VOICE_ACTIVITY_DB_RANGE.end();
+
+/// A 0 to 32768 sample peak after mic volume, clipped like the engine.
+fn apply_mic_volume(peak: u64, percent: u8) -> u64 {
+    (peak * u64::from(percent) / 100).min(32_768)
+}
 
 /// A 0 to 32768 sample peak in dBFS, floored at -60.
 fn peak_db(peak: u64) -> f32 {
@@ -4887,5 +4931,8 @@ mod sensitivity_tests {
         assert_eq!(peak_db(0), -60.0);
         assert_eq!(peak_db(32_768), 0.0);
         assert_eq!(db_to_bar(-60.0), 0.0);
+        assert_eq!(apply_mic_volume(1000, 200), 2000);
+        assert_eq!(apply_mic_volume(30_000, 200), 32_768);
+        assert_eq!(apply_mic_volume(1000, 0), 0);
     }
 }

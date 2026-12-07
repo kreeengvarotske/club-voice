@@ -9,10 +9,10 @@ publish.workspace = true
 cv-ui-model = { path = "../model" }
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 # The server team's v5 client and protocol, pinned to their handoff snapshot
-# (branch codex/hosting-pilot). `desktop` is the feature that exposes room
-# queries, history and confirmed room chat.
-club-voice-client = { git = "https://github.com/kreeengvarotske/club-voice", rev = "e513ca804cdb33270acc01b078b71704d78ccaf2", default-features = false, features = ["desktop"] }
-club-voice-protocol = { git = "https://github.com/kreeengvarotske/club-voice", rev = "e513ca804cdb33270acc01b078b71704d78ccaf2", features = ["online"] }
+# (branch codex/hosting-pilot) plus set_microphone_gain from PR #7. `desktop`
+# is the feature that exposes room queries, history and confirmed room chat.
+club-voice-client = { git = "https://github.com/kreeengvarotske/club-voice", rev = "825c036d387aca0a96a9439abd322a5366217049", default-features = false, features = ["desktop"] }
+club-voice-protocol = { git = "https://github.com/kreeengvarotske/club-voice", rev = "825c036d387aca0a96a9439abd322a5366217049", features = ["online"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio = { version = "1", features = ["sync"] }
 ring = "0.17"
