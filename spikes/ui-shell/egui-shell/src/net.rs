@@ -24,7 +24,7 @@ use club_voice_client::online::{
 use club_voice_protocol::online::discovery::LOCAL_CERTIFICATE_NAME;
 use club_voice_protocol::online::invite::{self, LocalInvite};
 use club_voice_protocol::online::rooms;
-pub use club_voice_protocol::online::rooms::Request;
+pub use club_voice_protocol::online::rooms::{Privilege, Request, RoomAccess};
 use club_voice_protocol::online::{self as proto, ChatSubmitReply, HistoryError};
 use cv_ui_model as model;
 use eframe::egui;
@@ -50,11 +50,37 @@ pub struct JoinForm {
 pub enum Tag {
     Refresh,
     Identify,
-    Join { room: model::RoomId, listener: bool },
-    Move { name: String, room: model::RoomId },
-    Kick { name: String },
-    Delete { name: String },
-    CreateTemporary { name: String },
+    Join {
+        room: model::RoomId,
+        listener: bool,
+    },
+    Move {
+        name: String,
+        room: model::RoomId,
+    },
+    Kick {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
+    CreateTemporary {
+        name: String,
+    },
+    /// Owner password sent after joining.
+    Owner,
+    CreateRoom {
+        name: String,
+    },
+    EditRoom {
+        name: String,
+    },
+    Grant {
+        name: String,
+        /// `Moderate` when true, `ManageRooms` when false.
+        moderate: bool,
+        enabled: bool,
+    },
 }
 
 pub enum ControlError {
@@ -955,6 +981,272 @@ mod tests {
             "scenario passed; chat confirmed by server: {confirmed}; history lines: {}",
             lines.len()
         );
+    }
+
+    fn join_local(info: &crate::local_server::HostInfo, name: &str) -> (Session, model::Snapshot) {
+        let form = JoinForm {
+            address: info.address.to_string(),
+            name: name.into(),
+            password: info.server_password.clone(),
+            certificate: Some(info.certificate.clone()),
+        };
+        let s = Session::connect(form, [None, None], egui::Context::default());
+        wait(&s, name, |e| match e {
+            NetEvent::Connected => Some(()),
+            NetEvent::Failed(t) => panic!("{name}: {t}"),
+            _ => None,
+        });
+        let (_, snap, _) = snapshot(&s, "first rooms");
+        (s, snap)
+    }
+
+    /// Wait for a reply to `tag` (refreshes may come first).
+    fn reply(s: &Session, tag: &Tag) -> model::Snapshot {
+        loop {
+            let (t, snap, _) = snapshot(s, "reply");
+            if &t == tag {
+                return snap;
+            }
+        }
+    }
+
+    /// Wait until a refresh shows what `ok` looks for.
+    fn until(s: &Session, what: &str, ok: impl Fn(&model::Snapshot) -> bool) -> model::Snapshot {
+        wait(s, what, |e| match e {
+            NetEvent::Control {
+                result: Ok((snap, _)),
+                ..
+            } if ok(&snap) => Some(snap),
+            _ => None,
+        })
+    }
+
+    fn no_chat(s: &Session, what: &str) {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        while let Ok(e) = s.events.try_recv() {
+            assert!(!matches!(e, NetEvent::Chat { .. }), "{what}");
+        }
+    }
+
+    /// Owner, moderator and member against the built-in server ("Start your
+    /// own server"): roles, room access, closed-room chat, moderation limits,
+    /// and rooms plus history after a restart. Writes to the user data folder,
+    /// so run it with a scratch one:
+    /// `XDG_DATA_HOME=$(mktemp -d) cargo test -p cv-shell-egui three_roles -- --ignored`
+    #[test]
+    #[ignore]
+    fn local_server_three_roles() {
+        use crate::local_server::{LocalServer, Reach};
+        let mut host = LocalServer::start(Reach::ThisPc).expect("server starts");
+        let info = host.info.clone();
+
+        // 1. Owner signs in with the owner password; two more people join.
+        let (owner, snap) = join_local(&info, "Olga");
+        assert_eq!(snap.role, model::Role::Member);
+        assert!(owner.control(
+            Tag::Owner,
+            Request::AuthenticateOwner {
+                credential: info.owner_password.clone()
+            }
+        ));
+        assert_eq!(reply(&owner, &Tag::Owner).role, model::Role::Owner);
+        let (moder, snap) = join_local(&info, "Mira");
+        let mod_id = snap.member_id;
+        let (member, snap) = join_local(&info, "Max");
+        let member_id = snap.member_id;
+
+        // 2. A member cannot hand out rights or create rooms.
+        assert!(member.control(
+            Tag::Refresh,
+            Request::Grant {
+                member: member_id,
+                privilege: Privilege::Moderate,
+                enabled: true
+            }
+        ));
+        assert_eq!(code(&member, "member grants"), "permission_denied");
+        assert!(member.control(
+            Tag::Refresh,
+            Request::Create {
+                name: "Mine".into(),
+                password: String::new(),
+                parent: None,
+                access: RoomAccess::default()
+            }
+        ));
+        assert_eq!(code(&member, "member creates"), "permission_denied");
+
+        // 3. The owner makes Mira a moderator; she sees it.
+        let tag = Tag::Grant {
+            name: "Mira".into(),
+            moderate: true,
+            enabled: true,
+        };
+        assert!(owner.control(
+            tag.clone(),
+            Request::Grant {
+                member: mod_id,
+                privilege: Privilege::Moderate,
+                enabled: true
+            }
+        ));
+        reply(&owner, &tag);
+        until(&moder, "Mira is moderator", |s| {
+            s.role == model::Role::Moderator
+        });
+
+        // 4. Rooms: role-only, password, role+password, and a subroom.
+        let pw = "closed-room-password-1".to_string();
+        let staff = "Staff";
+        let mut ids = std::collections::BTreeMap::new();
+        for (name, password, role, parent) in [
+            (staff, "", true, None),
+            ("Closed", pw.as_str(), false, None),
+            ("Vault", pw.as_str(), true, None),
+        ]
+        .into_iter()
+        .chain([("Closed side", "", false, Some("Closed"))])
+        {
+            let parent = parent.map(|p| ids[p]);
+            let tag = Tag::CreateRoom { name: name.into() };
+            assert!(owner.control(
+                tag.clone(),
+                Request::Create {
+                    name: name.into(),
+                    password: password.into(),
+                    parent,
+                    access: RoomAccess {
+                        manager_entry: role,
+                        manager_voice: false
+                    },
+                }
+            ));
+            let snap = reply(&owner, &tag);
+            let room = snap.rooms.iter().find(|r| r.name == name).expect("created");
+            assert_eq!(room.parent, parent);
+            assert_eq!(room.locked, !password.is_empty());
+            ids.insert(name, room.id);
+        }
+        let try_join = |s: &Session, room: u32, password: &str| {
+            assert!(s.control(
+                Tag::Join {
+                    room,
+                    listener: false
+                },
+                Request::Join {
+                    room,
+                    password: password.into()
+                }
+            ));
+        };
+        try_join(&member, ids[staff], "");
+        assert_eq!(code(&member, "member into Staff"), "entry_restricted");
+        try_join(&member, ids["Vault"], &pw);
+        assert_eq!(code(&member, "member into Vault"), "entry_restricted");
+        try_join(&member, ids["Closed"], "wrong-password-0000");
+        assert_eq!(code(&member, "wrong password"), "wrong_password");
+        join(&owner, ids["Vault"], &pw);
+
+        // 5. Closed room chat: no history and no live lines for outsiders.
+        join(&owner, ids["Closed"], &pw);
+        assert!(owner.chat(ids["Closed"], "only for Closed".into(), true));
+        wait(&owner, "ack", |e| match e {
+            NetEvent::ChatSent { .. } => Some(()),
+            NetEvent::ChatRejected { reason, .. } => panic!("{reason}"),
+            _ => None,
+        });
+        no_chat(&member, "Closed chat reached the Lobby");
+        assert!(member.history(ids["Closed"]));
+        let refused = wait(&member, "history refused", |e| match e {
+            NetEvent::History { room, lines } if room == ids["Closed"] => Some(lines),
+            _ => None,
+        });
+        assert!(refused.is_err(), "outsider got Closed history");
+        assert!(member.chat(ids["Closed"], "sneak in".into(), true));
+        wait(&member, "outsider line refused", |e| match e {
+            NetEvent::ChatRejected { .. } => Some(()),
+            NetEvent::ChatSent { .. } => panic!("outsider wrote into Closed"),
+            _ => None,
+        });
+
+        // 6. Moderation: Mira moves Max, cannot touch the owner, Max cannot act.
+        let tag = Tag::Move {
+            name: "Max".into(),
+            room: 1,
+        };
+        assert!(moder.control(
+            tag.clone(),
+            Request::Move {
+                member: member_id,
+                room: 1
+            }
+        ));
+        reply(&moder, &tag);
+        until(&member, "Max moved", |s| s.current_room == 1);
+        let owner_id = until(&moder, "owner listed", |s| {
+            s.rooms
+                .iter()
+                .any(|r| r.members.iter().any(|m| m.role == model::Role::Owner))
+        })
+        .rooms
+        .iter()
+        .flat_map(|r| &r.members)
+        .find(|m| m.role == model::Role::Owner)
+        .unwrap()
+        .id;
+        assert!(moder.control(Tag::Refresh, Request::Kick { member: owner_id }));
+        assert_eq!(code(&moder, "mod kicks owner"), "permission_denied");
+        assert!(member.control(Tag::Refresh, Request::Kick { member: mod_id }));
+        assert_eq!(code(&member, "member kicks mod"), "permission_denied");
+        let tag = Tag::Kick { name: "Max".into() };
+        assert!(moder.control(tag.clone(), Request::Kick { member: member_id }));
+        reply(&moder, &tag);
+        wait(&member, "Max disconnected", |e| {
+            matches!(e, NetEvent::Ended(_)).then_some(())
+        });
+
+        // 7. Owner edits a room: rename, drop the password, keep it role-free.
+        let tag = Tag::EditRoom {
+            name: "Closed side 2".into(),
+        };
+        assert!(owner.control(
+            tag.clone(),
+            Request::Edit {
+                room: ids["Closed side"],
+                name: "Closed side 2".into(),
+                password: None,
+                parent: Some(ids["Closed"]),
+                access: RoomAccess::default(),
+            }
+        ));
+        assert!(
+            reply(&owner, &tag)
+                .rooms
+                .iter()
+                .any(|r| r.name == "Closed side 2")
+        );
+
+        // 8. Stop and start again: rooms and the Closed history are still there.
+        drop((owner, moder, member));
+        host.stop();
+        let host = LocalServer::start(Reach::ThisPc).expect("restart");
+        assert_eq!(host.info.certificate, info.certificate, "same certificate");
+        let (owner, snap) = join_local(&host.info, "Olga");
+        for name in [staff, "Closed", "Vault", "Closed side 2"] {
+            assert!(
+                snap.rooms.iter().any(|r| r.name == name),
+                "{name} lost on restart"
+            );
+        }
+        join(&owner, ids["Closed"], &pw);
+        assert!(owner.history(ids["Closed"]));
+        let lines = wait(&owner, "history after restart", |e| match e {
+            NetEvent::History { room, lines } if room == ids["Closed"] => Some(lines),
+            _ => None,
+        })
+        .expect("history");
+        assert!(lines.iter().any(|l| l.text == "only for Closed"));
+        eprintln!("three roles passed on {}", host.info.address);
     }
 
     #[test]
