@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+mod audio_check;
 mod i18n;
 mod net;
 mod settings;
@@ -23,9 +24,10 @@ use model::{
     DirectMessages, LocalState, MemberId, MockServer, Options, Role, RoomId, RowKind, Scenario,
 };
 
-/// Voice activity opens the mic above this level (dBFS). The v5 engine
-/// accepts -60 to -15; -45 passes normal speech and drops room hiss.
-const VOICE_ACTIVITY_DB: i32 = -45;
+/// Voice activity opens the mic above this level (dBFS) unless you change
+/// the sensitivity. The v5 engine accepts -60 to -15; -45 passes normal
+/// speech and drops room hiss.
+const VOICE_ACTIVITY_DB: i32 = settings::DEFAULT_VOICE_ACTIVITY_DB;
 
 /// Window colours for one theme. Read them through `pal()`, which follows
 /// the theme picked in Settings.
@@ -440,6 +442,12 @@ struct ShellApp {
     devices: Option<Result<net::DeviceLists, String>>,
     /// Microphone check running from the devices menu.
     mic_test: Option<net::MicTest>,
+    /// Headphone or echo check running from the devices menu.
+    audio_check: Option<audio_check::AudioCheck>,
+    /// Voice activity threshold in dBFS: the mic sensitivity setting.
+    vad_db: i32,
+    /// Mic volume in percent, 0 to 200: how loud others hear you.
+    mic_volume: u8,
     /// Voice frames sent so far, to light your own ring while you talk.
     last_sent: u64,
     sending_until: Option<std::time::Instant>,
@@ -520,6 +528,9 @@ impl ShellApp {
             devices: None,
             mic_choice: None,
             mic_test: None,
+            audio_check: None,
+            vad_db: VOICE_ACTIVITY_DB,
+            mic_volume: 100,
             last_sent: 0,
             sending_until: None,
             out_choice: None,
@@ -986,7 +997,7 @@ impl ShellApp {
     }
 
     /// Whether your voice goes out this frame. Push to talk listens to its key
-    /// while the window is focused; voice activity sends speech above VOICE_ACTIVITY_DB.
+    /// while the window is focused; voice activity sends speech above the sensitivity mark.
     fn sync_capture(&mut self, ctx: &egui::Context) {
         let Some(s) = &self.online else { return };
         let ptt = self.bind(BindSlot::PushToTalk);
@@ -1007,8 +1018,9 @@ impl ShellApp {
         s.voice().set_muted(!open);
         // Voice activity gates on loudness; push to talk sends everything
         // while the key is held. Both are atomic stores, cheap every frame.
-        let gate = (self.talk_mode == TalkMode::VoiceActivity).then_some(VOICE_ACTIVITY_DB);
+        let gate = (self.talk_mode == TalkMode::VoiceActivity).then_some(self.vad_db);
         s.voice().set_activation_threshold(gate);
+        s.voice().set_microphone_gain(self.mic_volume);
         // Your own ring: lit while the engine is sending your voice. v5
         // reports no per-person levels for others yet.
         let me = self.snap().member_id;
@@ -1170,6 +1182,8 @@ impl ShellApp {
         self.chat_pattern = st.chat_pattern;
         LIGHT_THEME.store(st.light_theme, std::sync::atomic::Ordering::Relaxed);
         self.output_volume = st.output_volume;
+        self.vad_db = st.voice_activity_db;
+        self.mic_volume = st.mic_volume;
         self.talk_mode = if st.voice_activity {
             TalkMode::VoiceActivity
         } else {
@@ -1190,6 +1204,8 @@ impl ShellApp {
             language: self.language,
             output_volume: self.output_volume,
             voice_activity: self.talk_mode == TalkMode::VoiceActivity,
+            voice_activity_db: self.vad_db,
+            mic_volume: self.mic_volume,
             light_theme: self.light_theme,
             chat_pattern: self.chat_pattern,
             keys: BindSlot::ALL
@@ -3467,6 +3483,9 @@ impl ShellApp {
         if self.talk_mode != before {
             self.save_settings();
         }
+        section(ui, "Microphone");
+        self.mic_volume_row(ui);
+        self.sensitivity_row(ui);
         section(ui, "Volume");
         self.volume_row(ui);
         section(ui, "Keys");
@@ -3515,6 +3534,7 @@ impl ShellApp {
                 });
         }
         self.mic_test_row(ui);
+        self.audio_check_row(ui);
         if let Some(out) = &self.playback {
             ui.label(
                 RichText::new(trf("Playing through {0}", &[&device_label(out)]))
@@ -3550,31 +3570,41 @@ impl ShellApp {
             };
         }
         let Some(test) = &self.mic_test else { return };
-        let db = |peak: u64| {
-            if peak == 0 {
-                -60.0
-            } else {
-                (20.0 * (peak as f32 / 32_768.0).log10()).max(-60.0)
-            }
-        };
-        let to_bar = |db: f32| ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-        let level = db(test.peak());
-        let (r, _) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH - 8.0, 8.0), Sense::hover());
+        // The engine applies mic volume before voice activity, so the bar
+        // shows the level after it.
+        let level = peak_db(apply_mic_volume(test.peak(), self.mic_volume));
+        let (finished, error) = (test.finished(), test.error());
+        // The bar doubles as the sensitivity control: click or drag to move
+        // the mark.
+        let (r, resp) =
+            ui.allocate_exact_size(Vec2::new(MENU_WIDTH - 8.0, 12.0), Sense::click_and_drag());
+        let resp = resp.on_hover_text(tr("Click or drag to move the mark."));
+        if let Some(pos) = resp.interact_pointer_pos()
+            && (resp.dragged() || resp.clicked())
+        {
+            let db =
+                (((pos.x - r.left()) / r.width()).clamp(0.0, 1.0) * 60.0 - 60.0).round() as i32;
+            self.set_vad_db(db);
+        }
+        if resp.drag_stopped() || resp.clicked() {
+            self.save_settings();
+        }
+        let bar = r.shrink2(Vec2::new(0.0, 2.0));
         let p = ui.painter();
-        p.rect_filled(r, CornerRadius::same(3), pal().line);
-        let mut fill = r;
-        fill.set_width(r.width() * to_bar(level));
-        let open = level >= VOICE_ACTIVITY_DB as f32;
+        p.rect_filled(bar, CornerRadius::same(3), pal().line);
+        let mut fill = bar;
+        fill.set_width(bar.width() * db_to_bar(level));
+        let open = level >= self.vad_db as f32;
         p.rect_filled(
             fill,
             CornerRadius::same(3),
             if open { pal().speaking } else { pal().dim },
         );
-        let x = r.left() + r.width() * to_bar(VOICE_ACTIVITY_DB as f32);
-        p.vline(x, r.y_range().expand(3.0), Stroke::new(2.0, pal().accent));
-        let note = if let Some(e) = test.error() {
+        let x = bar.left() + bar.width() * db_to_bar(self.vad_db as f32);
+        p.vline(x, r.y_range().expand(2.0), Stroke::new(2.0, pal().accent));
+        let note = if let Some(e) = error {
             RichText::new(trf("Microphone test failed: {0}", &[&e])).color(pal().off)
-        } else if test.finished() {
+        } else if finished {
             RichText::new(tr("Test finished.")).color(pal().dim)
         } else if open {
             RichText::new(tr("Voice activity would send this.")).color(pal().speaking)
@@ -3582,6 +3612,147 @@ impl ShellApp {
             RichText::new(tr("Below the voice activity mark.")).color(pal().dim)
         };
         ui.label(note.small());
+    }
+
+    fn set_vad_db(&mut self, db: i32) {
+        self.vad_db = db.clamp(MIN_VAD_DB, MAX_VAD_DB);
+    }
+
+    /// Mic volume: how loud your voice is for others, 0 to 200%.
+    fn mic_volume_row(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(tr("Mic volume")).color(pal().muted));
+        let mut v = u32::from(self.mic_volume);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(80.0);
+            let r = ui
+                .add(
+                    egui::Slider::new(&mut v, 0..=u32::from(settings::MAX_MIC_VOLUME))
+                        .show_value(false),
+                )
+                .on_hover_text(tr(
+                    "How loud your voice is for others. Above 100% boosts a quiet mic.",
+                ));
+            if r.changed() {
+                self.mic_volume = v as u8;
+            }
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                self.save_settings();
+            }
+            ui.label(RichText::new(format!("{v}%")).color(if v == 100 {
+                pal().muted
+            } else {
+                pal().accent
+            }));
+        });
+    }
+
+    /// Mic sensitivity: where voice activity opens the mic. Further right
+    /// is more sensitive (a lower dBFS threshold).
+    fn sensitivity_row(&mut self, ui: &mut egui::Ui) {
+        let enabled = self.talk_mode == TalkMode::VoiceActivity;
+        ui.add_space(2.0);
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.label(RichText::new(tr("Mic sensitivity")).color(pal().muted));
+            let mut sens = sensitivity_percent(self.vad_db);
+            let resp = ui
+                .add(
+                    egui::Slider::new(&mut sens, 0..=100)
+                        .suffix("%")
+                        .show_value(true),
+                )
+                .on_hover_text(tr(
+                    "Higher: quieter sounds open the mic. Lower: only loud speech does. Use Test microphone to check.",
+                ))
+                .on_disabled_hover_text(tr("Used with voice activity."));
+            if resp.changed() {
+                self.set_vad_db(vad_db_from_percent(sens));
+            }
+            if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                self.save_settings();
+            }
+            ui.label(
+                RichText::new(trf("Mic opens above {0} dB.", &[&self.vad_db]))
+                    .small()
+                    .color(pal().dim),
+            );
+        });
+    }
+
+    /// "Test headphones" plays a tone left, right, then both. "Hear
+    /// yourself" records a few seconds and plays them back.
+    fn audio_check_row(&mut self, ui: &mut egui::Ui) {
+        use audio_check::{Kind, Phase};
+        let running = self
+            .audio_check
+            .as_ref()
+            .filter(|c| !c.finished())
+            .map(audio_check::AudioCheck::kind);
+        ui.horizontal(|ui| {
+            for (kind, label, hint) in [
+                (
+                    Kind::Headphones,
+                    tr("Test headphones"),
+                    tr("Plays a short tone in the left ear, then the right, then both."),
+                ),
+                (
+                    Kind::Echo,
+                    tr("Hear yourself"),
+                    tr("Records 3 seconds from the microphone and plays them back."),
+                ),
+            ] {
+                let this = running == Some(kind);
+                let text = if this { tr("Stop") } else { label };
+                if ui
+                    .add_enabled(running.is_none() || this, egui::Button::new(text))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.audio_check = if this {
+                        None
+                    } else {
+                        Some(audio_check::AudioCheck::start(
+                            kind,
+                            self.mic_choice.clone(),
+                            self.out_choice.clone(),
+                            self.output_volume,
+                            self.mic_volume,
+                            ui.ctx().clone(),
+                        ))
+                    };
+                }
+            }
+        });
+        let Some(check) = &self.audio_check else {
+            return;
+        };
+        let note = if let Some(e) = check.error() {
+            RichText::new(trf("Sound check failed: {0}", &[&e])).color(pal().off)
+        } else {
+            let text = match check.phase() {
+                Phase::Starting => tr("Starting…"),
+                Phase::Left => tr("Left ear…"),
+                Phase::Right => tr("Right ear…"),
+                Phase::Both => tr("Both ears…"),
+                Phase::Recording => tr("Recording, say something…"),
+                Phase::PlayingBack => tr("Playing back…"),
+                Phase::Done if check.kind() == Kind::Headphones => {
+                    tr("Done. Did you hear left, right, then both?")
+                }
+                Phase::Done => tr("Done. That is how others hear you."),
+            };
+            RichText::new(text).color(pal().dim)
+        };
+        ui.label(note.small());
+        if check.phase() == Phase::Recording {
+            level_meter(ui, db_to_bar(peak_db(check.peak())));
+        }
+        if self.output_volume == 0 {
+            ui.label(
+                RichText::new(tr("Your volume is at 0%, so the check is silent."))
+                    .small()
+                    .color(pal().off),
+            );
+        }
     }
 
     // ---- dialogs and toasts -------------------------------------------
@@ -4016,6 +4187,41 @@ fn combo(ui: &mut egui::Ui, id: &str, items: &[&str], value: &mut usize) {
 }
 
 /// Static input level. A live meter needs audio, which this build lacks.
+/// The engine's voice activity range, in dBFS.
+const MIN_VAD_DB: i32 = *settings::VOICE_ACTIVITY_DB_RANGE.start();
+const MAX_VAD_DB: i32 = *settings::VOICE_ACTIVITY_DB_RANGE.end();
+
+/// A 0 to 32768 sample peak after mic volume, clipped like the engine.
+fn apply_mic_volume(peak: u64, percent: u8) -> u64 {
+    (peak * u64::from(percent) / 100).min(32_768)
+}
+
+/// A 0 to 32768 sample peak in dBFS, floored at -60.
+fn peak_db(peak: u64) -> f32 {
+    if peak == 0 {
+        -60.0
+    } else {
+        (20.0 * (peak as f32 / 32_768.0).log10()).max(-60.0)
+    }
+}
+
+/// -60 dBFS at the left end of a meter, 0 at the right.
+fn db_to_bar(db: f32) -> f32 {
+    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+}
+
+/// Sensitivity shown to people: 0% opens only on loud speech (-15 dBFS),
+/// 100% on the quietest sound the engine allows (-60 dBFS).
+fn sensitivity_percent(db: i32) -> u8 {
+    let span = (MAX_VAD_DB - MIN_VAD_DB) as f32;
+    ((MAX_VAD_DB - db.clamp(MIN_VAD_DB, MAX_VAD_DB)) as f32 * 100.0 / span).round() as u8
+}
+
+fn vad_db_from_percent(percent: u8) -> i32 {
+    let span = (MAX_VAD_DB - MIN_VAD_DB) as f32;
+    MAX_VAD_DB - (f32::from(percent.min(100)) * span / 100.0).round() as i32
+}
+
 fn level_meter(ui: &mut egui::Ui, level: f32) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(MENU_WIDTH - 8.0, 6.0), Sense::hover());
     ui.painter()
@@ -4704,5 +4910,29 @@ mod device_label_tests {
         let d = "Микрофон (2- Razer Seiren V3 Mini)  [id=wasapi:{0.0.1.00000000}.{44ea061c}]";
         assert_eq!(super::device_label(d), "Микрофон (2- Razer Seiren V3 Mini)");
         assert_eq!(super::device_label("Speakers"), "Speakers");
+    }
+}
+
+#[cfg(test)]
+mod sensitivity_tests {
+    use super::*;
+
+    #[test]
+    fn sensitivity_maps_to_the_engine_range() {
+        assert_eq!(vad_db_from_percent(0), -15);
+        assert_eq!(vad_db_from_percent(100), -60);
+        assert_eq!(sensitivity_percent(VOICE_ACTIVITY_DB), 67);
+        assert_eq!(vad_db_from_percent(67), -45);
+        assert_eq!(sensitivity_percent(-5), 0);
+        assert_eq!(sensitivity_percent(-90), 100);
+        for db in -60..=-15 {
+            assert_eq!(vad_db_from_percent(sensitivity_percent(db)), db);
+        }
+        assert_eq!(peak_db(0), -60.0);
+        assert_eq!(peak_db(32_768), 0.0);
+        assert_eq!(db_to_bar(-60.0), 0.0);
+        assert_eq!(apply_mic_volume(1000, 200), 2000);
+        assert_eq!(apply_mic_volume(30_000, 200), 32_768);
+        assert_eq!(apply_mic_volume(1000, 0), 0);
     }
 }

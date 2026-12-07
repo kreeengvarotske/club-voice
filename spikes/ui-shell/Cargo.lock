@@ -832,7 +832,7 @@ dependencies = [
 [[package]]
 name = "club-voice-client"
 version = "0.1.0"
-source = "git+https://github.com/kreeengvarotske/club-voice?rev=e513ca804cdb33270acc01b078b71704d78ccaf2#e513ca804cdb33270acc01b078b71704d78ccaf2"
+source = "git+https://github.com/kreeengvarotske/club-voice?rev=825c036d387aca0a96a9439abd322a5366217049#825c036d387aca0a96a9439abd322a5366217049"
 dependencies = [
  "club-voice-protocol",
  "cpal",
@@ -852,7 +852,7 @@ dependencies = [
 [[package]]
 name = "club-voice-protocol"
 version = "0.1.0"
-source = "git+https://github.com/kreeengvarotske/club-voice?rev=e513ca804cdb33270acc01b078b71704d78ccaf2#e513ca804cdb33270acc01b078b71704d78ccaf2"
+source = "git+https://github.com/kreeengvarotske/club-voice?rev=825c036d387aca0a96a9439abd322a5366217049#825c036d387aca0a96a9439abd322a5366217049"
 dependencies = [
  "quinn",
  "rpassword",
@@ -1185,6 +1185,7 @@ version = "0.1.0"
 dependencies = [
  "club-voice-client",
  "club-voice-protocol",
+ "cpal",
  "cv-ui-model",
  "eframe 0.37.0",
  "quinn",
@@ -4418,7 +4419,7 @@ dependencies = [
 [[package]]
 name = "opus-roundtrip-spike"
 version = "0.0.0"
-source = "git+https://github.com/kreeengvarotske/club-voice?rev=e513ca804cdb33270acc01b078b71704d78ccaf2#e513ca804cdb33270acc01b078b71704d78ccaf2"
+source = "git+https://github.com/kreeengvarotske/club-voice?rev=825c036d387aca0a96a9439abd322a5366217049#825c036d387aca0a96a9439abd322a5366217049"
 dependencies = [
  "opus",
 ]
@@ -4469,7 +4470,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -6987,7 +6988,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
