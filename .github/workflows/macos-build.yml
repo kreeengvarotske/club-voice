@@ -22,7 +22,9 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
     env:
-      CARGO_BUILD_JOBS: "2"
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       RUSTUP_TOOLCHAIN: "1.99.1"
     steps:
       - uses: actions/checkout@v4

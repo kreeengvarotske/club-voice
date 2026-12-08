@@ -28,7 +28,7 @@ cargo build --locked --release --manifest-path spikes/ui-shell/Cargo.toml \
     --target-dir "$target" --target "$rust_target" --package cv-shell-egui
 
 binary="$target/$rust_target/release/cv-shell-egui"
-xcrun lipo -verify_arch "$architecture" "$binary"
+xcrun lipo "$binary" -verify_arch "$architecture"
 
 output="$target/dist"
 mkdir -p "$output"
