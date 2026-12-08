@@ -1,0 +1,17 @@
+# Club Voice native desktop client and UI model.
+[workspace]
+resolver = "3"
+members = ["model", "egui-shell"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

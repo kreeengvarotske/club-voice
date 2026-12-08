@@ -1,0 +1,38 @@
+name: Club Voice macOS test build
+
+on:
+  push:
+    branches:
+      - codex/macos-build-20261208
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    env:
+      CARGO_BUILD_JOBS: "2"
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: bash tools/package_macos_desktop.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Club-Voice-macOS-${{ matrix.arch }}
+          path: target/macos-desktop/dist/Club-Voice-macOS-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: 14

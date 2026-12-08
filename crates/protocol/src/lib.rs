@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 pub mod media;
+#[cfg(feature = "online")]
+pub mod online;
 
 pub const DEFAULT_ROOMS: [&str; 3] = ["Lobby", "Team A", "Team B"];
 pub const MAX_CONTROL_BYTES: usize = 4 * 1024;

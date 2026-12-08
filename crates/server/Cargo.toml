@@ -6,8 +6,23 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+online = ["club-voice-protocol/online", "dep:bytes", "dep:quinn", "dep:tokio", "dep:ring", "dep:serde", "dep:tempfile", "dep:rcgen", "dep:time"]
+
 [dependencies]
 club-voice-protocol = { path = "../protocol" }
+quinn = { workspace = true, optional = true }
+bytes = { version = "1", optional = true }
+ring = { version = "0.17", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+tempfile = { version = "3", optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["ring"], optional = true }
+time = { version = "0.3", optional = true }
+tokio = { workspace = true, features = ["macros", "net", "signal", "sync"], optional = true }
+
+[[example]]
+name = "online_host"
+required-features = ["online"]
 
 [lints]
 workspace = true

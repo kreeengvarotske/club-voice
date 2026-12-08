@@ -2,6 +2,12 @@
 
 use club_voice_protocol::BoundedQueue;
 
+#[cfg(all(feature = "media-smoke", feature = "audio-device-probe"))]
+pub mod headset;
+
+#[cfg(feature = "online")]
+pub mod online;
+
 /// Developer protocol for the local, two-seat media probes.
 /// Call before starting workers that use the connected socket.
 pub fn join_loopback_voice(socket: &std::net::UdpSocket, name: &str) -> std::io::Result<u64> {
@@ -124,8 +130,8 @@ pub mod devices {
 
     pub fn enumerate() -> Result<AudioDevices, cpal::Error> {
         let host = cpal::default_host();
-        let default_input = host.default_input_device().map(name);
-        let default_output = host.default_output_device().map(name);
+        let default_input = host.default_input_device().map(endpoint_name);
+        let default_output = host.default_output_device().map(endpoint_name);
         let inputs = names(host.input_devices()?);
         let outputs = names(host.output_devices()?);
 
@@ -137,21 +143,18 @@ pub mod devices {
         })
     }
 
-    fn name(device: cpal::Device) -> String {
-        device.to_string()
+    fn endpoint_name(device: cpal::Device) -> String {
+        match device.id() {
+            Ok(id) => format!("{device}  [id={id}]"),
+            Err(_) => device.to_string(),
+        }
     }
 
     fn names<I>(devices: I) -> Vec<String>
     where
         I: IntoIterator<Item = cpal::Device>,
     {
-        devices
-            .into_iter()
-            .map(|device| match device.id() {
-                Ok(id) => format!("{device}  [id={id}]"),
-                Err(_) => name(device),
-            })
-            .collect()
+        devices.into_iter().map(endpoint_name).collect()
     }
 }
 
