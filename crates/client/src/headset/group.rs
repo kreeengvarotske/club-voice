@@ -322,6 +322,37 @@ mod tests {
     use crate::headset::VoiceControls;
 
     #[test]
+    fn participant_volume_goes_to_200_percent_without_wrapping() {
+        let (controls, _) = VoiceControls::new();
+        controls.set_participant_volume(11, 250);
+        assert_eq!(controls.participant_volume(11), 200);
+        let (send, output) = queues();
+        let write = |sample| {
+            send[0]
+                .send(Batch {
+                    epoch: 0,
+                    member: 11,
+                    concealed: None,
+                    real: (Instant::now(), [sample; N]),
+                })
+                .ok()
+                .unwrap();
+        };
+        write(8000);
+        let mut render = mixer::<i16>(1, output, controls.state.clone(), |_| {});
+        let mut out = [0i16; N];
+        render(&mut out);
+        assert!(out.iter().all(|&s| s == 16000), "doubled: {}", out[0]);
+        write(30000);
+        render(&mut out);
+        assert!(
+            out.iter().all(|&s| s == i16::MAX),
+            "clipped, not wrapped: {}",
+            out[0]
+        );
+    }
+
+    #[test]
     fn independent_levels_mix_and_old_rooms_are_discarded() {
         let (controls, _) = VoiceControls::new();
         controls.advance_room_epoch(1);

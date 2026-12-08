@@ -1230,7 +1230,9 @@ impl VoiceControls {
             .find(|slot| slot.load(Relaxed) >> 8 == member)
             .or_else(|| slots.iter().find(|slot| slot.load(Relaxed) == 0))
             .unwrap_or(&slots[member as usize % slots.len()]);
-        target.store((member << 8) | u64::from(percent.min(100)), Relaxed);
+        // Up to 200%: the mixer scales the whole group down when a boosted
+        // voice would clip, so loud peaks never wrap.
+        target.store((member << 8) | u64::from(percent.min(200)), Relaxed);
     }
 
     pub fn advance_room_epoch(&self, epoch: u64) {
