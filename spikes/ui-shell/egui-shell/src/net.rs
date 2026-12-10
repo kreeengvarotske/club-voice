@@ -83,6 +83,9 @@ pub enum Tag {
     SetRole {
         name: String,
     },
+    DeleteMessage {
+        room: model::RoomId,
+    },
     Grant {
         name: String,
         /// `Moderate` when true, `ManageRooms` when false.
@@ -111,6 +114,8 @@ pub enum NetEvent {
         room: model::RoomId,
         lines: Result<Vec<model::ChatLine>, String>,
     },
+    /// A message was deleted in the current room; fetch its history.
+    ChatChanged,
     /// A room chat line from someone else.
     Chat {
         author: String,
@@ -365,6 +370,7 @@ fn run(
                         reason: tr("A message could not be sent.").into(),
                     }),
                     ChatEvent::RoomsChanged => queries.rooms_changed(),
+                    ChatEvent::ChatChanged => events.send(NetEvent::ChatChanged),
                 }
             }
         })
@@ -415,6 +421,8 @@ fn run(
                                     author: l.sender,
                                     time: clock(l.unix_ms),
                                     text: l.text,
+                                    id: l.id,
+                                    own: l.own,
                                 })
                                 .collect()),
                             Ok(Err(HistoryError::NotInRoom)) => {

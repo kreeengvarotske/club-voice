@@ -1,17 +1,9 @@
-//! Server settings panel for the owner, room managers and moderators:
-//! rooms and subrooms, room access, and who may manage rooms or moderate.
+//! Server pages of the settings window, for the owner, admins, moderators
+//! and room managers: rooms and subrooms, room access, roles, people, bans.
 //!
 //! All changes use requests authorized by the server.
 
 use super::*;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AdminTab {
-    #[default]
-    Rooms,
-    People,
-    Bans,
-}
 
 /// Who may enter a room. v5 has one role-based rule: only people who
 /// manage rooms (and the owner) may enter.
@@ -168,9 +160,12 @@ impl RoomForm {
 
 #[derive(Default)]
 pub struct AdminPanel {
+    /// A server page of the settings window is showing.
     pub open: bool,
-    pub tab: AdminTab,
     pub form: Option<RoomForm>,
+    /// Role whose details the Roles page shows.
+    pub role_view: Option<Role>,
+    pub people_filter: String,
     pub bans_loading: bool,
     bans: Option<club_voice_protocol::online::rooms::BanPage>,
 }
@@ -251,57 +246,6 @@ pub fn can_open(role: Role) -> bool {
 }
 
 impl ShellApp {
-    pub(crate) fn admin_window(&mut self, ctx: &egui::Context) {
-        if !self.admin.open {
-            return;
-        }
-        if !can_open(self.snap().role) || (!self.live && !self.demo) {
-            self.admin = AdminPanel::default();
-            return;
-        }
-        let mut close = false;
-        let previous_tab = self.admin.tab;
-        let modal = egui::Modal::new(egui::Id::unique("cv-admin"))
-            .frame(popup_frame())
-            .show(ctx, |ui| {
-                ui.set_width(560.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Server settings")).strong().size(18.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr("Close")).clicked() {
-                            close = true;
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    for (tab, label) in [
-                        (AdminTab::Rooms, tr("Rooms")),
-                        (AdminTab::People, tr("People and roles")),
-                        (AdminTab::Bans, tr("Bans")),
-                    ] {
-                        ui.selectable_value(&mut self.admin.tab, tab, label);
-                    }
-                });
-                ui.separator();
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                let max_h = (ctx.content_rect().height() - 140.0).max(180.0);
-                // Fixed height, so the panel does not jump when a form opens.
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height(max_h.min(460.0))
-                    .show(ui, |ui| match self.admin.tab {
-                        AdminTab::Rooms => self.admin_rooms(ui),
-                        AdminTab::People => self.admin_people(ui),
-                        AdminTab::Bans => self.admin_bans(ui),
-                    });
-            });
-        if close || (modal.should_close() && self.admin.form.is_none()) {
-            self.admin = AdminPanel::default();
-        } else if previous_tab != AdminTab::Bans && self.admin.tab == AdminTab::Bans {
-            self.request_bans(None);
-        }
-    }
-
     pub(crate) fn send_moderation(&mut self, tag: net::Tag, request: net::Request) -> bool {
         if self
             .online
@@ -333,7 +277,7 @@ impl ShellApp {
         }
     }
 
-    fn admin_bans(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn admin_bans(&mut self, ui: &mut egui::Ui) {
         if !self.live || !self.snap().role.moderates() || !self.snap().server_bans_supported {
             ui.label(tr("Ban list unavailable for this account or server."));
             return;
@@ -446,7 +390,7 @@ impl ShellApp {
         }
     }
 
-    fn admin_rooms(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn admin_rooms(&mut self, ui: &mut egui::Ui) {
         let role = self.snap().role;
         let owner = role == Role::Owner;
         let rows: Vec<(usize, model::Room)> = room_order(self.snap())
@@ -564,51 +508,270 @@ impl ShellApp {
         }
     }
 
-    fn admin_people(&mut self, ui: &mut egui::Ui) {
+    /// Everyone on the server with their role, like Discord's member list:
+    /// pick a role from the list next to a name.
+    pub(crate) fn admin_people(&mut self, ui: &mut egui::Ui) {
         let viewer = self.snap().role;
-        let people = model::server_members(self.snap(), "");
+        let me = self.snap().member_id;
+        let supported = self.snap().role_selection_supported || (self.demo && !self.live);
         ui.label(
-            RichText::new(if viewer == Role::Owner {
-                tr("Tick what each person may do. The server keeps it for their computer and restores it when they come back.")
-            } else {
-                tr("Only the owner can change roles.")
+            RichText::new(match viewer {
+                Role::Owner => tr("Pick a role for each person. The server keeps it for their computer and gives it back when they return."),
+                Role::RoomManagerModerator => tr("As an admin you can make people moderators or users. Only the owner makes admins."),
+                _ => tr("Only the owner and admins can change roles."),
             })
             .color(pal().muted),
         );
         ui.add_space(6.0);
-        if self.snap().role_selection_supported {
-            for member in people {
-                ui.horizontal(|ui| {
-                    ui.label(&member.name);
-                    if viewer != Role::Owner || member.role == Role::Owner {
-                        ui.label(role_name(member.role));
-                        return;
-                    }
-                    egui::ComboBox::from_id_salt(("cv-assign-role", member.id))
-                        .selected_text(role_name(member.role))
-                        .show_ui(ui, |ui| {
-                            for (choice, role) in [
-                                (net::AssignableRole::User, Role::Member),
-                                (net::AssignableRole::Moderator, Role::Moderator),
-                                (net::AssignableRole::Admin, Role::RoomManagerModerator),
-                            ] {
-                                if ui
-                                    .selectable_label(member.role == role, role_name(role))
-                                    .clicked()
-                                    && member.role != role
-                                {
-                                    self.pending.push(Action::SetRole {
-                                        member: member.id,
-                                        role: choice,
-                                    });
-                                    ui.close();
-                                }
-                            }
-                        });
-                });
-            }
+        if !supported {
+            self.legacy_grants(ui);
             return;
         }
+        ui.add(
+            egui::TextEdit::singleline(&mut self.admin.people_filter)
+                .hint_text(tr("Find a person"))
+                .desired_width(260.0),
+        );
+        ui.add_space(6.0);
+        let people = model::server_members(self.snap(), &self.admin.people_filter);
+        if people.is_empty() {
+            ui.label(RichText::new(tr("Nobody with that name.")).color(pal().dim));
+        }
+        for m in people {
+            let is_self = m.id == me;
+            egui::Frame::new()
+                .fill(pal().raised)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        avatar(ui, &m.name, false, 26.0);
+                        let name = if is_self {
+                            trf("{0} (you)", &[&m.name])
+                        } else {
+                            m.name.clone()
+                        };
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(name)
+                                    .strong()
+                                    .color(role_color(m.role).unwrap_or(pal().text)),
+                            );
+                            ui.label(
+                                RichText::new(trf("in {0}", &[&model::room_name(self.snap(), m.room)]))
+                                    .small()
+                                    .color(pal().muted),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let editable = model::ASSIGNABLE
+                                .iter()
+                                .any(|&to| to != m.role && model::can_assign_role(viewer, is_self, m.role, to));
+                            if !editable {
+                                ui.label(RichText::new(role_name(m.role)).color(pal().muted));
+                                return;
+                            }
+                            egui::ComboBox::from_id_salt(("cv-assign-role", m.id))
+                                .selected_text(
+                                    RichText::new(role_name(m.role))
+                                        .color(role_color(m.role).unwrap_or(pal().text)),
+                                )
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    for to in model::ASSIGNABLE {
+                                        let ok = model::can_assign_role(viewer, is_self, m.role, to);
+                                        let r = ui
+                                            .add_enabled(
+                                                ok || to == m.role,
+                                                egui::Button::selectable(
+                                                    m.role == to,
+                                                    RichText::new(role_name(to))
+                                                        .color(role_color(to).unwrap_or(pal().text)),
+                                                ),
+                                            )
+                                            .on_hover_text(role_summary(to))
+                                            .on_disabled_hover_text(tr("Only the owner makes admins"));
+                                        if r.clicked() && m.role != to {
+                                            if let Some(role) = wire_role(to) {
+                                                self.pending.push(Action::SetRole { member: m.id, role });
+                                            }
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                });
+            ui.add_space(4.0);
+        }
+    }
+
+    /// Roles and what each may do, then who has the role. Like Discord's
+    /// Roles page, but with the server's built-in roles.
+    pub(crate) fn admin_roles(&mut self, ui: &mut egui::Ui) {
+        let viewer = self.snap().role;
+        let me = self.snap().member_id;
+        let supported = self.snap().role_selection_supported || (self.demo && !self.live);
+        let everyone = model::server_members(self.snap(), "");
+        let mut roles = vec![Role::Owner, Role::RoomManagerModerator, Role::Moderator];
+        if everyone.iter().any(|m| m.role == Role::RoomManager) {
+            roles.push(Role::RoomManager);
+        }
+        roles.push(Role::Member);
+        ui.label(
+            RichText::new(tr("Roles decide what people may do on this server. A name takes the colour of its role in the member list, the rooms and the chat."))
+                .color(pal().muted),
+        );
+        ui.add_space(8.0);
+        let view = self.admin.role_view.unwrap_or(Role::RoomManagerModerator);
+        ui.horizontal_wrapped(|ui| {
+            for &role in &roles {
+                let n = everyone.iter().filter(|m| m.role == role).count();
+                if role_chip(ui, role, n, view == role).on_hover_text(role_summary(role)).clicked() {
+                    self.admin.role_view = Some(role);
+                }
+            }
+        });
+        ui.add_space(10.0);
+        // What each role may do: a fixed matrix, from the server's rules.
+        let perms: [(&str, fn(Role) -> bool); 9] = [
+            ("Talk and write where rooms allow", |_| true),
+            ("Delete own messages", |_| true),
+            ("Create rooms and subrooms", |r| r.manages_rooms()),
+            ("Enter rooms for managers", |r| r.manages_rooms()),
+            ("Edit and delete rooms", |r| r == Role::Owner),
+            ("Move, mute and disconnect users", |r| r.moderates()),
+            ("Ban and lift bans", |r| r.moderates()),
+            ("Delete anyone's messages", |r| r.moderates()),
+            ("Give roles", |r| model::assigns_roles(r)),
+        ];
+        egui::Frame::new()
+            .fill(pal().raised)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(trf("What {0} can do", &[&role_name(view)]))
+                        .strong()
+                        .color(role_color(view).unwrap_or(pal().text)),
+                );
+                ui.label(RichText::new(role_summary(view)).small().color(pal().muted));
+                ui.add_space(4.0);
+                for (label, allowed) in perms {
+                    let yes = allowed(view);
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        let c = rect.center();
+                        if yes {
+                            let stroke = Stroke::new(2.0, pal().speaking);
+                            ui.painter().line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(-1.5, 4.0)], stroke);
+                            ui.painter().line_segment([c + Vec2::new(-1.5, 4.0), c + Vec2::new(5.5, -4.5)], stroke);
+                        } else {
+                            ui.painter().line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(4.0, 0.0)], Stroke::new(1.5, pal().dim));
+                        }
+                        ui.label(RichText::new(tr(label)).color(if yes { pal().text } else { pal().dim }));
+                    });
+                }
+                if view == Role::RoomManagerModerator {
+                    ui.label(
+                        RichText::new(tr("Admins act on users and moderators, never on other admins or the owner."))
+                            .small()
+                            .color(pal().dim),
+                    );
+                } else if view == Role::Moderator {
+                    ui.label(
+                        RichText::new(tr("Moderators act on users only."))
+                            .small()
+                            .color(pal().dim),
+                    );
+                }
+            });
+        ui.add_space(10.0);
+        let holders: Vec<_> = everyone.iter().filter(|m| m.role == view).cloned().collect();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(trf("PEOPLE WITH THIS ROLE · {0}", &[&holders.len()]))
+                    .small()
+                    .strong()
+                    .color(pal().dim),
+            );
+        });
+        ui.add_space(4.0);
+        if !supported {
+            ui.label(
+                RichText::new(tr("This server sets roles with the two ticks on the People page."))
+                    .color(pal().dim),
+            );
+            return;
+        }
+        let can_hand_out = |m: &model::ServerMember| {
+            m.role != view && model::can_assign_role(viewer, m.id == me, m.role, view)
+        };
+        let candidates: Vec<_> = everyone.iter().filter(|m| can_hand_out(m)).cloned().collect();
+        if !candidates.is_empty() {
+            egui::ComboBox::from_id_salt(("cv-role-add", role_name(view)))
+                .selected_text(tr("Add people..."))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for m in &candidates {
+                        if ui
+                            .selectable_label(false, RichText::new(&m.name).color(role_color(m.role).unwrap_or(pal().text)))
+                            .on_hover_text(trf("Now: {0}", &[&role_name(m.role)]))
+                            .clicked()
+                        {
+                            if let Some(role) = wire_role(view) {
+                                self.pending.push(Action::SetRole { member: m.id, role });
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+            ui.add_space(4.0);
+        }
+        if holders.is_empty() {
+            ui.label(RichText::new(tr("Nobody has this role right now.")).color(pal().dim));
+        }
+        for m in holders {
+            ui.horizontal(|ui| {
+                avatar(ui, &m.name, false, 22.0);
+                let name = if m.id == me {
+                    trf("{0} (you)", &[&m.name])
+                } else {
+                    m.name.clone()
+                };
+                ui.label(RichText::new(name).color(role_color(m.role).unwrap_or(pal().text)));
+                let removable = view != Role::Member
+                    && model::can_assign_role(viewer, m.id == me, m.role, Role::Member);
+                if removable {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if lit(ui.small_button(tr("Remove role")))
+                            .on_hover_text(tr("They become a user"))
+                            .clicked()
+                        {
+                            self.pending.push(Action::SetRole {
+                                member: m.id,
+                                role: net::AssignableRole::User,
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        if !supported || roles.contains(&Role::RoomManager) && view == Role::RoomManager {
+            ui.label(
+                RichText::new(tr("Room manager is an older role. Give these people a new role."))
+                    .small()
+                    .color(pal().dim),
+            );
+        }
+    }
+
+    /// Servers without role selection: two independent rights per person.
+    fn legacy_grants(&mut self, ui: &mut egui::Ui) {
+        let viewer = self.snap().role;
+        let people = model::server_members(self.snap(), "");
         egui::Grid::new("cv-admin-people")
             .num_columns(4)
             .spacing([12.0, 6.0])
@@ -911,4 +1074,35 @@ mod tests {
         assert_eq!(order, [(0, 0), (1, 3), (2, 4), (0, 9)]);
         assert_eq!(subtree(&snap, 0), [0, 3, 4]);
     }
+}
+
+/// A role tab on the Roles page: colour dot, name and how many have it.
+fn role_chip(ui: &mut egui::Ui, role: Role, count: usize, on: bool) -> egui::Response {
+    let color = role_color(role).unwrap_or(pal().muted);
+    let font = FontId::proportional(14.0);
+    let text = format!("{}  · {count}", role_name(role));
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text, font, if on { pal().text } else { color });
+    let size = Vec2::new(galley.size().x + 36.0, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if on {
+        pal().hover
+    } else if resp.hovered() {
+        pal().raised
+    } else {
+        pal().sidebar
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(15), fill);
+    if on {
+        ui.painter().rect_stroke(rect, CornerRadius::same(15), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    }
+    ui.painter()
+        .circle_filled(egui::pos2(rect.left() + 15.0, rect.center().y), 5.0, color);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    resp
 }
