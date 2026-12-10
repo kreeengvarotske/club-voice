@@ -20,6 +20,9 @@ pub const MAX_CHAT_BYTES: usize = 512;
 pub const MAX_CHAT_RELAY_BYTES: usize = 48 + 1 + MAX_CHAT_BYTES;
 pub const CHAT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const ROOMS_CHANGED: &[u8] = b"\0rooms-changed";
+/// Sent on the notification stream after a message was deleted from a room
+/// the receiver can read. Fetch that room's history again on receipt.
+pub const CHAT_CHANGED: &[u8] = b"\0chat-changed";
 pub const CHAT_HISTORY_LIMIT: usize = 32;
 pub const CHAT_HISTORY_BYTES: usize = 40 * 1024;
 const HISTORY_PREFIX: &[u8; 4] = b"CVH1";
@@ -30,6 +33,17 @@ pub struct ChatLine {
     pub sender: String,
     pub text: String,
     pub unix_ms: u64,
+    /// Stable ID within the room's saved history, for `delete_message`.
+    /// Missing on servers that cannot delete messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    /// True when the reader wrote this message (same identity).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]

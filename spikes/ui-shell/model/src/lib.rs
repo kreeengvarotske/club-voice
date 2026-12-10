@@ -50,7 +50,7 @@ impl Role {
             Role::Member => None,
             Role::RoomManager => Some("Manager"),
             Role::Moderator => Some("Mod"),
-            Role::RoomManagerModerator => Some("Manager, Mod"),
+            Role::RoomManagerModerator => Some("Admin"),
             Role::Owner => Some("Owner"),
         }
     }
@@ -110,6 +110,8 @@ pub struct Snapshot {
     pub server_bans_supported: bool,
     #[serde(default)]
     pub role_selection_supported: bool,
+    #[serde(default)]
+    pub chat_deletion_supported: bool,
     pub rooms: Vec<Room>,
 }
 
@@ -257,11 +259,16 @@ fn on_cycle(snapshot: &Snapshot, start: RoomId) -> bool {
     false
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChatLine {
     pub author: String,
     pub time: String,
     pub text: String,
+    /// Server ID, known once the line came from the room's saved history.
+    pub id: Option<u64>,
+    /// Written by this user (the server says so in history; live lines
+    /// you sent are marked locally).
+    pub own: bool,
 }
 
 /// Client-local state that the server snapshot does not carry.
@@ -756,6 +763,7 @@ pub fn empty_snapshot() -> Snapshot {
         server_voice_supported: false,
         server_bans_supported: false,
         role_selection_supported: false,
+        chat_deletion_supported: false,
         rooms: Vec::new(),
     }
 }
@@ -772,6 +780,7 @@ pub fn demo_chat() -> Vec<ChatLine> {
         author: a.into(),
         time: t.into(),
         text: x.into(),
+        ..Default::default()
     };
     vec![
         line("Лена", "21:02", "Rotate to B after this round."),
@@ -997,10 +1006,39 @@ pub fn server_members(snapshot: &Snapshot, filter: &str) -> Vec<ServerMember> {
 pub fn role_rank(role: Role) -> u8 {
     match role {
         Role::Owner => 0,
-        Role::Moderator | Role::RoomManagerModerator => 1,
-        Role::RoomManager => 2,
-        Role::Member => 3,
+        Role::RoomManagerModerator => 1,
+        Role::Moderator => 2,
+        Role::RoomManager => 3,
+        Role::Member => 4,
     }
+}
+
+/// Roles that can be handed out, highest first, as the server names them.
+pub const ASSIGNABLE: [Role; 3] = [Role::RoomManagerModerator, Role::Moderator, Role::Member];
+
+/// Mirrors the server: the owner sets anyone but the owner to any role; an
+/// admin, as in Discord, manages only the roles below their own.
+pub fn can_assign_role(viewer: Role, is_self: bool, target: Role, to: Role) -> bool {
+    if target == Role::Owner || to == Role::Owner {
+        return false;
+    }
+    match viewer {
+        Role::Owner => true,
+        Role::RoomManagerModerator => {
+            !is_self && target != Role::RoomManagerModerator && to != Role::RoomManagerModerator
+        }
+        _ => false,
+    }
+}
+
+/// Whether this viewer may change anyone's role at all.
+pub fn assigns_roles(viewer: Role) -> bool {
+    matches!(viewer, Role::Owner | Role::RoomManagerModerator)
+}
+
+/// Authors delete their own lines; the owner, admins and moderators any.
+pub fn can_delete_line(viewer: Role, line: &ChatLine) -> bool {
+    line.own || viewer.moderates()
 }
 
 /// Private conversations, client side. The v5 contract has no private
@@ -1159,6 +1197,7 @@ mod tests {
             author: "a".into(),
             time: "t".into(),
             text: "x".into(),
+            ..Default::default()
         });
         local.selected = Some(21);
         local.on_snapshot(Some(&before), &after);
@@ -1174,6 +1213,7 @@ mod tests {
                 author: "a".into(),
                 time: "t".into(),
                 text: i.to_string(),
+                ..Default::default()
             });
         }
         assert_eq!(local.chat.len(), CHAT_HISTORY_LIMIT);
@@ -1288,6 +1328,7 @@ mod tests {
             author: a.into(),
             time: t.into(),
             text: "x".into(),
+            ..Default::default()
         };
         let lines = [
             l("A", "21:00"),
@@ -1347,6 +1388,7 @@ mod tests {
             author: "A".into(),
             time: "now".into(),
             text: t.into(),
+            ..Default::default()
         };
         dm.push(7, line("hi"), false);
         assert_eq!(dm.open, vec![7]);

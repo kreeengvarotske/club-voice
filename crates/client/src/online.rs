@@ -110,6 +110,8 @@ pub enum ChatEvent {
     Message { sender: String, text: String },
     SendFailed,
     RoomsChanged,
+    /// A message was deleted in the current room; fetch its history again.
+    ChatChanged,
 }
 
 // The observation handshake always aborts and never sends a join request.
@@ -375,6 +377,12 @@ impl OnlineConnection {
                 };
                 if bytes == online::ROOMS_CHANGED {
                     if events.send(ChatEvent::RoomsChanged).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                if bytes == online::CHAT_CHANGED {
+                    if events.send(ChatEvent::ChatChanged).await.is_err() {
                         break;
                     }
                     continue;

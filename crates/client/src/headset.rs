@@ -744,7 +744,7 @@ fn chat_commands(
             match event {
                 ChatEvent::Message { sender, text } => println!("[{sender}] {text}"),
                 ChatEvent::SendFailed => eprintln!("Could not send the message."),
-                ChatEvent::RoomsChanged => {}
+                ChatEvent::RoomsChanged | ChatEvent::ChatChanged => {}
             }
         }
     });

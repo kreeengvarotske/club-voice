@@ -513,6 +513,11 @@ impl Desktop {
                     self.error = Some("A message could not be sent.".into())
                 }
                 Event::Chat(ChatEvent::RoomsChanged) => self.rooms.refresh_presence(),
+                Event::Chat(ChatEvent::ChatChanged) => {
+                    // A message was deleted: the saved history is the truth.
+                    self.messages.clear();
+                    self.load_history();
+                }
                 Event::Closed(result) => {
                     self.call = None;
                     self.connected_server = None;
@@ -1925,6 +1930,8 @@ mod tests {
             voice_presence_supported: false,
             server_voice_supported: false,
             server_bans_supported: false,
+            role_selection_supported: false,
+            chat_deletion_supported: false,
             bans: None,
             rooms: vec![Room {
                 id: room,
