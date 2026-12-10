@@ -43,6 +43,11 @@ pub(crate) enum Action {
     SetRole {
         role: club_voice_protocol::online::rooms::AssignableRole,
     },
+    /// Someone else's message; the text is not kept.
+    DeleteMessage {
+        room: u32,
+        message: u64,
+    },
 }
 
 #[derive(Serialize)]

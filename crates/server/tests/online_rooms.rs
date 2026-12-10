@@ -1466,3 +1466,146 @@ async fn online_room_tree_access_and_moderation() {
     }
     stop_host(host_control, host).await;
 }
+
+async fn submit(connection: &Connection, room: u32, text: &str) {
+    let reply = timeout(WAIT, async {
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        send.write_all(&online::chat_submission(room, text))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        rooms::decode::<online::ChatSubmitReply>(&receive.read_to_end(128).await.unwrap()).unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(reply, online::ChatSubmitReply::Accepted);
+}
+
+/// Reads every notification like a real client and reports chat changes.
+fn watch_chat(connection: &Connection) -> tokio::sync::mpsc::UnboundedReceiver<()> {
+    let (changed, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let connection = connection.clone();
+    tokio::spawn(async move {
+        while let Ok(mut stream) = connection.accept_uni().await {
+            if stream.read_to_end(1024).await.ok().as_deref() == Some(online::CHAT_CHANGED)
+                && changed.send(()).is_err()
+            {
+                break;
+            }
+        }
+    });
+    receiver
+}
+
+async fn chat_changed(changes: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+    timeout(WAIT, changes.recv()).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn authors_and_moderators_delete_messages_and_admins_assign_lower_roles() {
+    use rooms::AssignableRole;
+    let generated = rcgen::generate_simple_self_signed(vec!["voice.test".into()]).unwrap();
+    let cert = generated.cert.der().to_vec();
+    let key = generated.signing_key.serialize_der();
+    let directory = tempfile::tempdir().unwrap();
+    let host = OnlineHost::bind_with_room_directory(
+        "127.0.0.1:0".parse().unwrap(),
+        cert.clone(),
+        key,
+        ROOM.into(),
+        Some(OWNER.into()),
+        directory.path().to_path_buf(),
+    )
+    .unwrap();
+    let address = host.address().unwrap();
+    let (control, worker) = run_host(host);
+    let endpoint = client_endpoint(cert);
+    let mut people = Vec::new();
+    for (name, key) in [("Owner", "10"), ("Alice", "11"), ("Bob", "12"), ("Carol", "13"), ("Dave", "14")] {
+        let (connection, id) = join(&endpoint, address, name).await;
+        request(&connection, Request::Identify { credential: key.repeat(32) })
+            .await
+            .unwrap();
+        people.push((connection, id));
+    }
+    let mut changes: Vec<_> = people.iter().map(|(c, _)| watch_chat(c)).collect();
+    let [(owner, _), (alice, _), (bob, bob_id), (carol, carol_id), (dave, dave_id)] =
+        people.try_into().ok().unwrap();
+    let snapshot = request(&owner, Request::AuthenticateOwner { credential: OWNER.into() })
+        .await
+        .unwrap();
+    assert!(snapshot.chat_deletion_supported);
+    assert_eq!(snapshot.current_room, 0);
+
+    // Roles: the owner makes Dave an admin; Dave manages the roles below his.
+    let set = |member, role| Request::SetRole { member, role };
+    request(&owner, set(dave_id, AssignableRole::Admin)).await.unwrap();
+    let carol_mod = request(&dave, set(carol_id, AssignableRole::Moderator)).await.unwrap();
+    let role_of = |snapshot: &rooms::Snapshot, id| {
+        snapshot.rooms.iter().flat_map(|r| &r.members).find(|m| m.id == id).unwrap().role
+    };
+    assert!(role_of(&carol_mod, carol_id) == Role::Moderator);
+    assert!(matches!(
+        request(&dave, set(bob_id, AssignableRole::Admin)).await,
+        Err(Error::PermissionDenied)
+    ));
+    assert!(matches!(
+        request(&dave, set(dave_id, AssignableRole::User)).await,
+        Err(Error::PermissionDenied)
+    ));
+    assert!(matches!(
+        request(&carol, set(bob_id, AssignableRole::Moderator)).await,
+        Err(Error::PermissionDenied)
+    ));
+    request(&owner, set(dave_id, AssignableRole::User)).await.unwrap();
+    assert!(matches!(
+        request(&dave, set(bob_id, AssignableRole::User)).await,
+        Err(Error::PermissionDenied)
+    ));
+
+    submit(&alice, 0, "from Alice").await;
+    submit(&bob, 0, "from Bob").await;
+    let lines = history(&alice, 0).await.unwrap();
+    assert_eq!(
+        lines.iter().map(|l| (l.text.as_str(), l.own)).collect::<Vec<_>>(),
+        [("from Alice", true), ("from Bob", false)]
+    );
+    let (alice_line, bob_line) = (lines[0].id.unwrap(), lines[1].id.unwrap());
+    let delete = |message| Request::DeleteMessage { room: 0, message };
+
+    // Members delete only their own messages; nobody outside the room can.
+    assert!(matches!(request(&alice, delete(bob_line)).await, Err(Error::PermissionDenied)));
+    request(&dave, Request::Join { room: 1, password: String::new() }).await.unwrap();
+    assert!(matches!(request(&dave, delete(alice_line)).await, Err(Error::PermissionDenied)));
+    request(&alice, delete(alice_line)).await.unwrap();
+    chat_changed(&mut changes[2]).await;
+    assert_eq!(
+        history(&bob, 0).await.unwrap().iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        ["from Bob"]
+    );
+    assert!(matches!(request(&alice, delete(alice_line)).await, Err(Error::UnknownMessage)));
+    // A moderator deletes anyone's message, and it is written to the audit log.
+    request(&carol, delete(bob_line)).await.unwrap();
+    chat_changed(&mut changes[1]).await;
+    // Dave left the room, so he is not told about it.
+    assert!(changes[4].try_recv().is_err());
+    assert!(history(&owner, 0).await.unwrap().is_empty());
+    let audit = std::fs::read_to_string(directory.path().join("moderation.jsonl")).unwrap_or_default();
+    let audit = if audit.is_empty() {
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+            .find(|text| text.contains("delete_message"))
+            .unwrap_or_default()
+    } else {
+        audit
+    };
+    assert!(audit.contains("\"action\":\"delete_message\""), "{audit}");
+    let journal = std::fs::read_dir(directory.path().join("chat"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .collect::<String>();
+    assert!(!journal.contains("from Alice") && !journal.contains("from Bob"));
+    drop((owner, alice, bob, carol, dave));
+    stop_host(control, worker).await;
+}

@@ -873,5 +873,6 @@ pub(super) fn error_text(error: Error) -> &'static str {
         Error::UnknownBan => "That ban no longer exists.",
         Error::SharedStaffAddress => "That network address is shared with a protected participant.",
         Error::ResponseTooLarge => "The server could not fit the reply within the supported size.",
+        Error::UnknownMessage => "That message was already deleted.",
     }
 }
