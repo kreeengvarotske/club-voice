@@ -1,0 +1,31 @@
+[Unit]
+Description=Club Voice hosted server
+After=network.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=club-voice
+StateDirectoryMode=0700
+UMask=0077
+LoadCredential=server-password:/etc/club-voice/server-password.txt
+LoadCredential=owner-password:/etc/club-voice/owner-password.txt
+LoadCredential=fullchain.pem:/etc/club-voice/fullchain.pem
+LoadCredential=privkey.pem:/etc/club-voice/privkey.pem
+Environment=CLUB_VOICE_SERVER_PASSWORD_FILE=%d/server-password
+Environment=CLUB_VOICE_OWNER_PASSWORD_FILE=%d/owner-password
+Environment=CLUB_VOICE_ROOMS_DIR=/var/lib/club-voice/rooms
+Environment=CLUB_VOICE_BIND=0.0.0.0:40772
+ExecStartPre=/usr/local/bin/club-voice-host --check-config ${CLUB_VOICE_BIND} ${CREDENTIALS_DIRECTORY}/fullchain.pem ${CREDENTIALS_DIRECTORY}/privkey.pem
+ExecStart=/usr/local/bin/club-voice-host ${CLUB_VOICE_BIND} ${CREDENTIALS_DIRECTORY}/fullchain.pem ${CREDENTIALS_DIRECTORY}/privkey.pem
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

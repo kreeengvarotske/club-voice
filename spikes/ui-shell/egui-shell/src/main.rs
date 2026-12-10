@@ -19,8 +19,6 @@ mod last_login;
 mod local_server;
 mod net;
 mod settings;
-#[cfg(windows)]
-mod tray;
 
 use cv_ui_model as model;
 use eframe::egui::{
@@ -378,6 +376,27 @@ struct TempRoomForm {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SettingsPage {
+    Appearance,
+    Sound,
+    Keys,
+    Connection,
+}
+
+impl SettingsPage {
+    const ALL: [Self; 4] = [Self::Appearance, Self::Sound, Self::Keys, Self::Connection];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => tr("Appearance"),
+            Self::Sound => tr("Sound"),
+            Self::Keys => tr("Keyboard shortcuts"),
+            Self::Connection => tr("Connection"),
+        }
+    }
+}
+
 struct ShellApp {
     options: Options,
     server: MockServer,
@@ -429,8 +448,8 @@ struct ShellApp {
     light_theme: bool,
     /// Faint wallpaper behind the chat.
     chat_pattern: bool,
-    settings_open: bool,
-    sound_settings_open: bool,
+    settings_page: Option<SettingsPage>,
+    remember_last_connection: bool,
     mic_live_level: Option<(std::time::Instant, u64)>,
     /// The scale dialog is open with this value; nothing changes until Save.
     scale_preview: Option<f32>,
@@ -491,12 +510,6 @@ struct ShellApp {
     next_device_scan: std::time::Instant,
     applied_devices: [Option<String>; 2],
     connection_sounds: bool,
-    #[cfg(windows)]
-    tray: Option<tray::Tray>,
-    #[cfg(windows)]
-    tray_hidden: bool,
-    #[cfg(windows)]
-    close_to_tray: bool,
     connection_sound: Option<audio_check::ConnectionSound>,
     /// Microphone check running from the devices menu.
     mic_test: Option<net::MicTest>,
@@ -555,8 +568,8 @@ impl ShellApp {
             message_size: settings::DEFAULT_MESSAGE_SIZE,
             light_theme: false,
             chat_pattern: true,
-            settings_open: false,
-            sound_settings_open: false,
+            settings_page: None,
+            remember_last_connection: true,
             mic_live_level: None,
             scale_preview: None,
             binds: BindSlot::ALL
@@ -603,12 +616,6 @@ impl ShellApp {
             next_device_scan: std::time::Instant::now(),
             applied_devices: [None, None],
             connection_sounds: true,
-            #[cfg(windows)]
-            tray: None,
-            #[cfg(windows)]
-            tray_hidden: false,
-            #[cfg(windows)]
-            close_to_tray: true,
             connection_sound: None,
             mic_choice: None,
             mic_test: None,
@@ -626,7 +633,7 @@ impl ShellApp {
             local: LocalState::default(),
         };
         app.load_settings();
-        if let Some(login) = last_login::LastLogin::load() {
+        if app.remember_last_connection && let Some(login) = last_login::LastLogin::load() {
             app.address = login.address;
             app.nickname = login.name;
             app.server_name = login.server_name;
@@ -783,7 +790,7 @@ impl ShellApp {
             certificate,
         };
         // The password is left out on purpose.
-        self.pending_login = Some(last_login::LastLogin {
+        self.pending_login = self.remember_last_connection.then(|| last_login::LastLogin {
             address: form.address.clone(),
             name: form.name.clone(),
             server_name: self.server_name.trim().to_string(),
@@ -839,7 +846,6 @@ impl ShellApp {
             && mine.as_deref() == self.last_form.as_ref().map(|f| f.address.as_str())
         {
             self.end_session(None);
-            self.disconnected = None;
         }
         if let Some(mut h) = self.local_server.take() {
             h.stop();
@@ -888,12 +894,12 @@ impl ShellApp {
         self.mic_feedback_pending = false;
         self.audio_note = None;
         self.playback = None;
-        if was_live {
-            // Show "Disconnected" with Reconnect instead of the start form.
-            self.disconnected = Some(reason.unwrap_or_default());
+        // Keep the reconnect screen for an unexpected loss of connection.
+        (self.disconnected, self.join_error) = if was_live {
+            (reason, None)
         } else {
-            self.join_error = reason;
-        }
+            (None, reason)
+        };
     }
 
     fn poll_net(&mut self) {
@@ -910,7 +916,7 @@ impl ShellApp {
         match event {
             E::Connected => {
                 // Only a connection that worked replaces the saved details.
-                if let Some(login) = self.pending_login.take() {
+                if let Some(login) = self.pending_login.take() && self.remember_last_connection {
                     login.save();
                 }
                 self.live = true;
@@ -1289,7 +1295,7 @@ impl ShellApp {
         let held = self
             .background_keys
             .as_ref()
-            .map_or(held && !self.tray_hidden, |keys| {
+            .map_or(held, |keys| {
                 keys.held(BindSlot::PushToTalk)
             });
         self.local.ptt_down = held;
@@ -1502,13 +1508,10 @@ impl ShellApp {
         self.light_theme = st.light_theme;
         self.chat_pattern = st.chat_pattern;
         self.show_members = st.show_members;
+        self.remember_last_connection = st.remember_last_connection;
         LIGHT_THEME.store(st.light_theme, std::sync::atomic::Ordering::Relaxed);
         self.output_volume = st.output_volume;
         self.connection_sounds = st.connection_sounds;
-        #[cfg(windows)]
-        {
-            self.close_to_tray = st.close_to_tray;
-        }
         self.mic_choice = st.mic_device;
         self.out_choice = st.output_device;
         self.vad_db = st.voice_activity_db;
@@ -1533,10 +1536,6 @@ impl ShellApp {
             language: self.language,
             output_volume: self.output_volume,
             connection_sounds: self.connection_sounds,
-            #[cfg(windows)]
-            close_to_tray: self.close_to_tray,
-            #[cfg(not(windows))]
-            close_to_tray: true,
             mic_device: self.mic_choice.clone(),
             output_device: self.out_choice.clone(),
             voice_activity: self.talk_mode == TalkMode::VoiceActivity,
@@ -1545,6 +1544,7 @@ impl ShellApp {
             light_theme: self.light_theme,
             chat_pattern: self.chat_pattern,
             show_members: self.show_members,
+            remember_last_connection: self.remember_last_connection,
             keys: BindSlot::ALL
                 .iter()
                 .map(|s| (s.id().to_string(), self.bind(*s).map(Bind::text)))
@@ -2137,7 +2137,7 @@ impl ShellApp {
                         .on_hover_text(tr("Language, interface size, text size and keys"))
                         .clicked()
                     {
-                        self.settings_open = true;
+                        self.settings_page = Some(SettingsPage::Appearance);
                     }
                     ui.label(RichText::new(tr("Not connected")).color(pal().muted));
                     dot(ui, pal().dim);
@@ -2163,13 +2163,17 @@ impl ShellApp {
                     anchor: resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
                 });
             }
+            if self.live && ui.button(tr("Disconnect")).clicked() {
+                self.close_popover();
+                self.confirm = Some(Confirm::Disconnect);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button(tr("Settings"))
                     .on_hover_text(tr("Language, interface size, text size and keys"))
                     .clicked()
                 {
-                    self.settings_open = true;
+                    self.settings_page = Some(SettingsPage::Appearance);
                 }
                 let narrow = ui.ctx().content_rect().width() < MEMBERS_MIN_WINDOW;
                 let members =
@@ -2613,12 +2617,24 @@ impl ShellApp {
                 ui.add_space(2.0);
                 let connecting = self.online.is_some() && !self.live;
                 ui.add_enabled_ui(!connecting, |ui| {
+                    let had_address = !self.address.trim().is_empty();
                     ui.label(RichText::new(tr("Server address")).color(pal().muted));
                     if ui.add(egui::TextEdit::singleline(&mut self.address).hint_text(tr("192.168.1.20:40772 or an invite link")).desired_width(f32::INFINITY))
                         .on_hover_text(tr("An invite link (club-voice://...) also opens its room after you connect.")).changed()
                     {
                         self.owner_password.clear();
+                        if had_address {
+                            self.server_password.clear();
+                            self.server_name.clear();
+                            if std::path::Path::new(self.certificate_path.trim())
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("cvjoin"))
+                            {
+                                self.certificate_path.clear();
+                            }
+                        }
                     }
+                    self.invitation_row(ui);
                     ui.label(RichText::new(tr("Your name")).color(pal().muted));
                     ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text(tr("How others see you")).desired_width(f32::INFINITY));
                     ui.label(RichText::new(tr("Server password (optional)")).color(pal().muted));
@@ -2730,6 +2746,27 @@ impl ShellApp {
                 }
             }
         }
+    }
+
+    fn invitation_row(&mut self, ui: &mut egui::Ui) {
+        if self.certificate_path.trim().is_empty() {
+            ui.label(RichText::new(tr("Have a .cvjoin file? Drop it here to fill the server address.")).small().color(pal().muted));
+            return;
+        }
+        ui.horizontal(|ui| {
+            let path = self.certificate_path.trim();
+            let file = std::path::Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path);
+            ui.label(RichText::new(file).small())
+                .on_hover_text(path);
+            if ui.small_button(tr("Remove file")).clicked() {
+                self.certificate_path.clear();
+                self.owner_password.clear();
+                self.join_error = None;
+            }
+        });
     }
 
     /// Start screen: run the built-in server and join it as owner.
@@ -3330,25 +3367,39 @@ impl ShellApp {
                     .clicked()
                 {
                     self.close_popover();
-                    self.sound_settings_open = true;
+                    self.settings_page = Some(SettingsPage::Sound);
+                }
+                if !on_server {
+                    return;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let in_lobby = !self.in_server() || self.snap().current_room == LOBBY;
+                    let in_lobby = self.snap().current_room == LOBBY;
+                    let disconnect = self.live && in_lobby;
+                    let (label, hint) = if disconnect {
+                        ("Disconnect", "Asks first. You leave voice and chat.")
+                    } else {
+                        ("Leave room", "Go back to the Lobby")
+                    };
                     let leave = egui::Button::new(
-                        RichText::new(tr("Leave room"))
+                        RichText::new(tr(label))
                             .color(Color32::WHITE)
                             .strong(),
                     )
                     .fill(pal().danger)
                     .min_size(Vec2::new(if compact { 84.0 } else { 110.0 }, 36.0));
-                    let resp = lit(ui.add_enabled(!in_lobby, leave))
+                    let resp = lit(ui.add_enabled(disconnect || !in_lobby, leave))
                         .on_disabled_hover_text(tr("You are in the Lobby"));
-                    if resp.on_hover_text(tr("Go back to the Lobby")).clicked() {
-                        self.pending.push(Action::Join {
-                            room: LOBBY,
-                            password: String::new(),
-                            listener: false,
-                        });
+                    if resp.on_hover_text(tr(hint)).clicked() {
+                        if disconnect {
+                            self.close_popover();
+                            self.confirm = Some(Confirm::Disconnect);
+                        } else {
+                            self.pending.push(Action::Join {
+                                room: LOBBY,
+                                password: String::new(),
+                                listener: false,
+                            });
+                        }
                     }
                 });
             });
@@ -3769,7 +3820,9 @@ impl ShellApp {
                 None,
                 false,
             ) {
-                ui.ctx().copy_text(address);
+                if let Some(form) = &self.last_form {
+                    ui.ctx().copy_text(form.address.clone());
+                }
                 self.pending.push(Action::CopyInvite);
                 self.close_popover();
             }
@@ -3960,6 +4013,17 @@ impl ShellApp {
                 });
             });
         }
+        if ui.button(tr("Restore default shortcuts")).clicked() {
+            self.capturing = None;
+            for slot in BindSlot::ALL {
+                self.binds.insert(slot as u8, Some(slot.default_bind()));
+            }
+            #[cfg(windows)]
+            {
+                self.background_keys = None;
+            }
+            self.save_settings();
+        }
         ui.label(
             RichText::new(tr("Keys work while the Club Voice window is focused. Side mouse buttons go back and forward between chats."))
                 .small()
@@ -4004,99 +4068,117 @@ impl ShellApp {
         }
     }
 
-    /// Settings: language, interface size, message text size, voice and keys.
     fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.settings_open || self.scale_preview.is_some() {
+        let Some(current) = self.settings_page else { return };
+        if self.scale_preview.is_some() {
             return;
         }
+        let mut selected = current;
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("cv-settings")).frame(popup_frame()).show(ctx, |ui| {
-            ui.set_width(settings_width(ctx, 600.0));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Settings")).strong().size(18.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(tr("Close")).clicked() {
-                        close = true;
+        let height = settings_height(ctx);
+        let modal = egui::Modal::new(egui::Id::unique("cv-settings"))
+            .frame(popup_frame())
+            .show(ctx, |ui| {
+                ui.set_width(settings_width(ctx, 880.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Settings")).strong().size(18.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.button(tr("Close")).clicked();
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for page in SettingsPage::ALL {
+                        ui.selectable_value(&mut selected, page, page.label());
                     }
                 });
+                ui.separator();
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                egui::ScrollArea::vertical()
+                    .id_salt(selected)
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(height)
+                    .max_height(height)
+                    .show(ui, |ui| match selected {
+                        SettingsPage::Appearance => self.appearance_settings(ui),
+                        SettingsPage::Sound => self.devices_menu(ui),
+                        SettingsPage::Keys => self.keys_section(ui),
+                        SettingsPage::Connection => self.connection_settings(ui),
+                    });
             });
-            // Solid bar: a floating one would cover the right-hand controls.
-            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height((ctx.content_rect().height() - 112.0).max(160.0).min(720.0)).show(ui, |ui| {
-                #[cfg(windows)]
-                if self.tray.is_some() {
-                    if ui.checkbox(&mut self.close_to_tray, tr("Minimize to tray on close or minimize")).changed() {
-                        self.save_settings();
-                    }
-                    if ui.button(tr("Hide in tray")).clicked() {
-                        self.hide_in_tray(ctx);
-                    }
-                }
-                section(ui, "Appearance");
-                self.language_row(ui);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("Interface size"))
-                        .on_hover_text(tr("Makes buttons, panels and their text bigger or smaller. You see a preview before it changes."));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr("Change...")).on_hover_text(tr("Pick a size and preview it")).clicked() {
-                            self.scale_preview = Some(self.scale);
-                        }
-                        ui.label(RichText::new(percent(self.scale)).color(pal().muted));
-                    });
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("Message text")).on_hover_text(tr("Size of chat messages only. Names and buttons follow the interface size."));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(tr("Reset")).on_hover_text(tr("Back to 14")).clicked() {
-                            self.message_size = settings::DEFAULT_MESSAGE_SIZE;
-                            self.save_settings();
-                        }
-                        let r = ui.add(egui::Slider::new(&mut self.message_size, settings::MESSAGE_SIZES).step_by(1.0).fixed_decimals(0));
-                        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                            self.save_settings();
-                        }
-                    });
-                });
-                egui::Frame::new().fill(pal().raised).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                    ui.label(RichText::new(tr("Rotate to B after this round.")).size(self.message_size).color(pal().text));
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("Theme")).on_hover_text(tr("Dark or light colours for the whole window."));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut light = self.light_theme;
-                        ui.selectable_value(&mut light, true, tr("Light"));
-                        ui.selectable_value(&mut light, false, tr("Dark"));
-                        if light != self.light_theme {
-                            self.set_theme(ctx, light);
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr("Chat background")).on_hover_text(tr("A faint pattern behind the chat. Messages stay on plain bubbles."));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.checkbox(&mut self.chat_pattern, tr("Pattern")).changed() {
-                            self.save_settings();
-                        }
-                    });
-                });
-                section(ui, "Voice");
-                ui.label(tr("Volume")).on_hover_text(tr("How loud everyone is for you."));
-                self.volume_row(ui);
-                if ui.button(tr("Sound settings")).clicked() {
-                    self.sound_settings_open = true;
-                    close = true;
-                }
-                section(ui, "Keys");
-                self.keys_section(ui);
-            });
-        });
+
         if close || (modal.should_close() && self.capturing.is_none()) {
-            self.settings_open = false;
+            self.settings_page = None;
+            self.capturing = None;
+        } else if selected != current {
+            self.settings_page = Some(selected);
             self.capturing = None;
         }
+        if current == SettingsPage::Sound && self.settings_page != Some(SettingsPage::Sound) {
+            self.stop_audio_tests();
+        }
+    }
+
+    fn appearance_settings(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.language_row(ui);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(tr("Interface size"))
+                .on_hover_text(tr("Makes buttons, panels and their text bigger or smaller. You see a preview before it changes."));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(tr("Change...")).on_hover_text(tr("Pick a size and preview it")).clicked() {
+                    self.scale_preview = Some(self.scale);
+                }
+                ui.label(RichText::new(percent(self.scale)).color(pal().muted));
+            });
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(tr("Message text")).on_hover_text(tr("Size of chat messages only. Names and buttons follow the interface size."));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button(tr("Reset")).on_hover_text(tr("Back to 14")).clicked() {
+                    self.message_size = settings::DEFAULT_MESSAGE_SIZE;
+                    self.save_settings();
+                }
+                let r = ui.add(egui::Slider::new(&mut self.message_size, settings::MESSAGE_SIZES).step_by(1.0).fixed_decimals(0));
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    self.save_settings();
+                }
+            });
+        });
+        egui::Frame::new().fill(pal().raised).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.label(RichText::new(tr("Rotate to B after this round.")).size(self.message_size).color(pal().text));
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(tr("Theme")).on_hover_text(tr("Dark or light colours for the whole window."));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut light = self.light_theme;
+                ui.selectable_value(&mut light, true, tr("Light"));
+                ui.selectable_value(&mut light, false, tr("Dark"));
+                if light != self.light_theme {
+                    self.set_theme(&ctx, light);
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Chat background")).on_hover_text(tr("A faint pattern behind the chat. Messages stay on plain bubbles."));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.checkbox(&mut self.chat_pattern, tr("Pattern")).changed() {
+                    self.save_settings();
+                }
+            });
+        });
+        if ui.checkbox(&mut self.show_members, tr("Show the member list")).changed() {
+            self.save_settings();
+        }
+    }
+
+    fn connection_settings(&mut self, ui: &mut egui::Ui) {
+        if ui.checkbox(&mut self.remember_last_connection, tr("Remember the last connection")).changed() {
+            self.save_settings();
+        }
+        ui.label(tr("Restore the server address, name and invitation when Club Voice opens. Passwords are never saved."));
     }
 
     /// Scale picker with a live preview. Nothing changes until Save.
@@ -4157,43 +4239,13 @@ impl ShellApp {
         }
     }
 
-    fn sound_settings_window(&mut self, ctx: &egui::Context) {
-        if !self.sound_settings_open {
-            return;
-        }
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("cv-sound-settings"))
-            .frame(popup_frame())
-            .show(ctx, |ui| {
-                ui.set_width(settings_width(ctx, 620.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Sound settings")).strong().size(18.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui.button(tr("Close")).clicked();
-                    });
-                });
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height((ctx.content_rect().height() - 112.0).max(160.0).min(740.0))
-                    .show(ui, |ui| self.devices_menu(ui));
-            });
-        if close || (modal.should_close() && self.capturing.is_none()) {
-            self.close_sound_settings();
-        }
-    }
-
-    fn close_sound_settings(&mut self) {
-        if self.sound_settings_open {
-            self.sound_settings_open = false;
-            self.capturing = None;
-            self.mic_test = None;
-            self.audio_check = None;
-            self.mic_live_level = None;
-            if let Some(session) = &self.online {
-                session.voice().set_metering(false);
-                session.voice().take_microphone_rms();
-            }
+    fn stop_audio_tests(&mut self) {
+        self.mic_test = None;
+        self.audio_check = None;
+        self.mic_live_level = None;
+        if let Some(session) = &self.online {
+            session.voice().set_metering(false);
+            session.voice().take_microphone_rms();
         }
     }
 
@@ -4252,8 +4304,12 @@ impl ShellApp {
         self.sensitivity_row(ui);
         section(ui, "Volume");
         self.volume_row(ui);
-        section(ui, "Keys");
-        self.keys_section(ui);
+        if ui.button(tr("Reset audio levels")).clicked() {
+            let defaults = settings::Settings::default();
+            self.mic_volume = defaults.mic_volume;
+            self.set_vad_db(defaults.voice_activity_db);
+            self.set_output_volume(defaults.output_volume);
+        }
     }
 
     fn play_sound(&mut self, cue: audio_check::Cue, when_deafened: bool) {
@@ -4323,7 +4379,7 @@ impl ShellApp {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        let picker_visible = self.sound_settings_open;
+        let picker_visible = self.settings_page == Some(SettingsPage::Sound);
         if (self.live || picker_visible) && self.device_scan.is_none() {
             let now = std::time::Instant::now();
             let wait = self.next_device_scan.saturating_duration_since(now);
@@ -4838,8 +4894,7 @@ impl ShellApp {
                 ),
                 Confirm::Disconnect => (
                     trf("Disconnect from {0}?", &[&self.server_title()]),
-                    tr("You leave voice and chat. You can reconnect from the same menu.")
-                        .to_string(),
+                    tr("You leave voice and chat and return to the start screen.").to_string(),
                     tr("Disconnect"),
                 ),
             };
@@ -5150,6 +5205,10 @@ fn bar_to_db(position: f32) -> i32 {
 
 fn settings_width(ctx: &egui::Context, preferred: f32) -> f32 {
     preferred.min((ctx.content_rect().width() - 76.0).max(240.0))
+}
+
+fn settings_height(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().height() - 136.0).clamp(100.0, 900.0)
 }
 
 fn pill(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Response {
@@ -5733,56 +5792,15 @@ fn lit(resp: egui::Response) -> egui::Response {
 
 #[cfg(windows)]
 impl ShellApp {
-    fn hide_in_tray(&mut self, ctx: &egui::Context) {
-        self.save_settings();
-        self.tray_hidden = true;
-        self.close_sound_settings();
-        self.close_popover();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-    }
-
     fn update_background_keys(&mut self, ctx: &egui::Context) {
         let focused =
             ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
-        let active = self.live && self.capturing.is_none() && (!focused || self.tray_hidden);
+        let active = self.live && self.capturing.is_none() && !focused;
         if !active {
             self.background_keys = None;
         } else if self.background_keys.is_none() {
             let bindings = BindSlot::ALL.map(|slot| self.bind(slot));
             self.background_keys = background_keys::BackgroundKeys::start(ctx.clone(), bindings);
-        }
-    }
-
-    fn handle_tray(&mut self, ctx: &egui::Context) {
-        use egui::ViewportCommand as Command;
-        let Some(tray) = &self.tray else { return };
-        match tray.next_action() {
-            Some(tray::TrayAction::Show) => {
-                self.tray_hidden = false;
-                ctx.send_viewport_cmd(Command::Visible(true));
-                ctx.send_viewport_cmd(Command::Minimized(false));
-                ctx.send_viewport_cmd(Command::Focus);
-                return;
-            }
-            Some(tray::TrayAction::Quit) => {
-                self.tray = None;
-                ctx.send_viewport_cmd(Command::Close);
-                return;
-            }
-            None => {}
-        }
-        let (closing, minimized) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (
-                viewport.close_requested(),
-                viewport.minimized.unwrap_or(false),
-            )
-        });
-        if self.close_to_tray && (closing || (!self.tray_hidden && minimized)) {
-            if closing {
-                ctx.send_viewport_cmd(Command::CancelClose);
-            }
-            self.hide_in_tray(ctx);
         }
     }
 }
@@ -5820,22 +5838,35 @@ impl eframe::App for ShellApp {
         if !self.scale_applied {
             self.apply_scale(ctx);
         }
-        #[cfg(windows)]
-        self.handle_tray(ctx);
         self.poll_net();
         self.refresh_audio_devices(ctx);
         #[cfg(windows)]
         self.update_background_keys(ctx);
         self.shortcuts(ctx);
         self.sync_capture(ctx);
-        if !self.in_server() {
-            // A dropped certificate or invitation fills the start form.
-            let dropped =
-                ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if !self.in_server() && self.online.is_none() {
+            let dropped = ctx.input(|i| {
+                i.raw.dropped_files.iter().find_map(|file| {
+                    let path = file.path();
+                    path.extension()
+                        .filter(|ext| ext.eq_ignore_ascii_case("cvjoin") || ext.eq_ignore_ascii_case("der"))
+                        .map(|_| path.to_path_buf())
+                })
+            });
             if let Some(path) = dropped {
-                self.certificate_path = path.display().to_string();
-                self.owner_password.clear();
-                self.join_error = None;
+                match net::read_certificate(&path) {
+                    Ok((_, address)) => {
+                        if let Some(address) = address && self.address.trim() != address {
+                            self.address = address;
+                            self.server_name.clear();
+                            self.server_password.clear();
+                        }
+                        self.certificate_path = path.display().to_string();
+                        self.owner_password.clear();
+                        self.join_error = None;
+                    }
+                    Err(error) => self.join_error = Some(error),
+                }
             }
         }
         if self.password.is_none()
@@ -5907,7 +5938,6 @@ impl eframe::App for ShellApp {
         }
         self.dialogs(&ctx);
         self.settings_window(&ctx);
-        self.sound_settings_window(&ctx);
         self.admin_window(&ctx);
         self.ban_window(&ctx);
         self.scale_dialog(&ctx);
@@ -5981,15 +6011,7 @@ fn main() -> eframe::Result {
         native,
         Box::new(move |cc| {
             // Settings first: they pick the theme that style() applies.
-            let mut app = ShellApp::new(options);
-            #[cfg(windows)]
-            if app.options.exit_after.is_none() {
-                app.tray = tray::Tray::new(cc.egui_ctx.clone())
-                    .map_err(|error| {
-                        eprintln!("Could not create the Club Voice tray icon: {error}");
-                    })
-                    .ok();
-            }
+            let app = ShellApp::new(options);
             style(&cc.egui_ctx);
             Ok(Box::new(app))
         }),

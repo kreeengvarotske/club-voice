@@ -31,7 +31,6 @@ pub struct Settings {
     pub language: Option<Lang>,
     pub output_volume: u8,
     pub connection_sounds: bool,
-    pub close_to_tray: bool,
     pub mic_device: Option<String>,
     pub output_device: Option<String>,
     pub voice_activity: bool,
@@ -43,6 +42,7 @@ pub struct Settings {
     /// Faint pattern behind the chat.
     pub chat_pattern: bool,
     pub show_members: bool,
+    pub remember_last_connection: bool,
     /// Action name to key text ("F8", "Ctrl+ArrowUp"), or `None` when unset.
     pub keys: Vec<(String, Option<String>)>,
 }
@@ -55,7 +55,6 @@ impl Default for Settings {
             language: None,
             output_volume: 100,
             connection_sounds: true,
-            close_to_tray: true,
             mic_device: None,
             output_device: None,
             voice_activity: false,
@@ -64,6 +63,7 @@ impl Default for Settings {
             light_theme: false,
             chat_pattern: true,
             show_members: true,
+            remember_last_connection: true,
             keys: Vec::new(),
         }
     }
@@ -103,7 +103,6 @@ impl Settings {
             connection_sounds: v["connection_sounds"]
                 .as_bool()
                 .unwrap_or(d.connection_sounds),
-            close_to_tray: v["close_to_tray"].as_bool().unwrap_or(d.close_to_tray),
             mic_device: v["mic_device"].as_str().map(str::to_owned),
             output_device: v["output_device"].as_str().map(str::to_owned),
             voice_activity: v["voice_activity"].as_bool().unwrap_or(d.voice_activity),
@@ -121,6 +120,9 @@ impl Settings {
             light_theme: v["theme"].as_str().map_or(d.light_theme, |t| t == "light"),
             chat_pattern: v["chat_pattern"].as_bool().unwrap_or(d.chat_pattern),
             show_members: v["show_members"].as_bool().unwrap_or(d.show_members),
+            remember_last_connection: v["remember_last_connection"]
+                .as_bool()
+                .unwrap_or(d.remember_last_connection),
             keys,
         }
     }
@@ -142,7 +144,6 @@ impl Settings {
             "language": self.language.map_or("system", Lang::code),
             "output_volume": self.output_volume,
             "connection_sounds": self.connection_sounds,
-            "close_to_tray": self.close_to_tray,
             "mic_device": self.mic_device,
             "output_device": self.output_device,
             "voice_activity": self.voice_activity,
@@ -151,6 +152,7 @@ impl Settings {
             "theme": if self.light_theme { "light" } else { "dark" },
             "chat_pattern": self.chat_pattern,
             "show_members": self.show_members,
+            "remember_last_connection": self.remember_last_connection,
             "keys": keys,
         })
     }
@@ -213,6 +215,7 @@ mod tests {
             mic_volume: 130,
             connection_sounds: false,
             show_members: false,
+            remember_last_connection: false,
             keys: vec![("ptt".into(), Some("F7".into()))],
             ..Settings::default()
         };
@@ -229,7 +232,6 @@ mod tests {
             language: Some(Lang::Ru),
             output_volume: 70,
             connection_sounds: false,
-            close_to_tray: false,
             mic_device: Some("Microphone".into()),
             output_device: Some("Headphones".into()),
             voice_activity: true,
@@ -238,6 +240,7 @@ mod tests {
             light_theme: true,
             chat_pattern: false,
             show_members: false,
+            remember_last_connection: false,
             keys: vec![("mute".into(), Some("F9".into())), ("ptt".into(), None)],
         };
         let back = Settings::from_json(&s.to_json());
@@ -246,13 +249,13 @@ mod tests {
         assert_eq!(back.language, Some(Lang::Ru));
         assert_eq!(back.output_volume, 70);
         assert!(!back.connection_sounds);
-        assert!(!back.close_to_tray);
         assert_eq!(back.mic_device, s.mic_device);
         assert_eq!(back.output_device, s.output_device);
         assert!(back.voice_activity);
         assert_eq!(back.voice_activity_db, -52);
         assert_eq!(back.mic_volume, 150);
         assert!(back.light_theme && !back.chat_pattern && !back.show_members);
+        assert!(!back.remember_last_connection);
         assert!(back.keys.contains(&("ptt".into(), None)));
         let odd = Settings::from_json(
             &json!({"scale": 7.0, "message_size": 2.0, "output_volume": 900, "voice_activity_db": -5}),
