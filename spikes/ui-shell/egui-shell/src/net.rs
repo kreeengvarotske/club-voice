@@ -1098,6 +1098,96 @@ mod tests {
         assert_eq!(received, ("LAN test A".into(), "LAN check".into()));
     }
 
+    /// Message deletion against the built-in server: members delete only
+    /// their own lines, moderators any; readers are told to re-read history.
+    /// `XDG_DATA_HOME=$(mktemp -d) cargo test -p cv-shell-egui message_deletion -- --ignored`
+    #[test]
+    #[ignore]
+    fn local_server_message_deletion() {
+        use crate::local_server::{LocalServer, Reach};
+        let host = LocalServer::start(Reach::ThisPc).expect("server starts");
+        let info = host.info.clone();
+        let (owner, _) = join_local(&info, "Olga");
+        assert!(owner.control(
+            Tag::Owner,
+            Request::AuthenticateOwner {
+                credential: info.owner_password.clone()
+            }
+        ));
+        let snap = reply(&owner, &Tag::Owner);
+        assert!(snap.chat_deletion_supported);
+        let (moder, snap) = join_local(&info, "Mira");
+        let mira = snap.member_id;
+        let (member, snap) = join_local(&info, "Max");
+        let room = snap.current_room;
+        // All test clients share one key file, which the server lets only
+        // one session use; on real PCs each person has their own.
+        for (s, key) in [(&moder, "13"), (&member, "14")] {
+            assert!(s.control(Tag::Refresh, Request::Identify { credential: key.repeat(32) }));
+            until(s, "identified", |_| true);
+        }
+        let tag = Tag::SetRole { name: "Mira".into() };
+        assert!(owner.control(
+            tag.clone(),
+            Request::SetRole {
+                member: mira,
+                role: AssignableRole::Moderator
+            }
+        ));
+        reply(&owner, &tag);
+        until(&moder, "Mira is moderator", |s| s.role == model::Role::Moderator);
+        let send = |s: &Session, text: &str| {
+            assert!(s.chat(room, text.into(), true));
+            wait(s, "chat confirmed", |e| match e {
+                NetEvent::ChatSent { saved: true, .. } => Some(()),
+                NetEvent::ChatRejected { reason, .. } => panic!("{reason}"),
+                _ => None,
+            });
+        };
+        send(&owner, "line from Olga");
+        send(&member, "line from Max");
+        let history = |s: &Session| {
+            assert!(s.history(room));
+            wait(s, "history", |e| match e {
+                NetEvent::History { lines: Ok(lines), .. } => Some(lines),
+                NetEvent::History { lines: Err(e), .. } => panic!("{e}"),
+                _ => None,
+            })
+        };
+        let lines = history(&member);
+        let mine: Vec<_> = lines.iter().map(|l| (l.text.as_str(), l.own)).collect();
+        assert_eq!(mine, [("line from Olga", false), ("line from Max", true)]);
+        let (olga_line, max_line) = (lines[0].id.unwrap(), lines[1].id.unwrap());
+        // A member cannot delete someone else's line.
+        assert!(member.control(
+            Tag::Refresh,
+            Request::DeleteMessage { room, message: olga_line }
+        ));
+        assert_eq!(code(&member, "member deletes Olga's"), "permission_denied");
+        // Their own line goes, and the others are told.
+        assert!(member.control(
+            Tag::DeleteMessage { room },
+            Request::DeleteMessage { room, message: max_line }
+        ));
+        reply(&member, &Tag::DeleteMessage { room });
+        wait(&moder, "chat changed", |e| matches!(e, NetEvent::ChatChanged).then_some(()));
+        // A moderator deletes anyone's line.
+        assert!(moder.control(
+            Tag::DeleteMessage { room },
+            Request::DeleteMessage { room, message: olga_line }
+        ));
+        reply(&moder, &Tag::DeleteMessage { room });
+        wait(&owner, "chat changed", |e| matches!(e, NetEvent::ChatChanged).then_some(()));
+        assert!(history(&owner).is_empty());
+        assert!(member.control(
+            Tag::Refresh,
+            Request::DeleteMessage { room, message: max_line }
+        ));
+        assert_eq!(code(&member, "deleted twice"), "unknown_message");
+        drop((owner, moder, member));
+        drop(host);
+    }
+
     /// Owner, moderator and member against the built-in server ("Start your
     /// own server"): roles, room access, closed-room chat, moderation limits,
     /// and rooms plus history after a restart. Writes to the user data folder,
