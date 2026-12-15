@@ -646,7 +646,9 @@ impl ShellApp {
             app.certificate_path = login.certificate_path;
             app.pinned_certificate = login.pinned_certificate;
         }
-        if app.options.demo {
+        if let Some(path) = app.options.invitation.take() {
+            app.import_file(&path);
+        } else if app.options.demo {
             app.enter_demo();
         }
         app
@@ -2665,6 +2667,7 @@ impl ShellApp {
                 );
                 ui.add_space(2.0);
                 let connecting = self.online.is_some() && !self.live;
+                let mut submit = false;
                 ui.add_enabled_ui(!connecting, |ui| {
                     ui.label(RichText::new(tr("Server address")).color(pal().muted));
                     let address_id = ui.make_persistent_id("join-address");
@@ -2682,9 +2685,10 @@ impl ShellApp {
                             self.import_guest_link();
                         }
                     }
-                    if ui.add(egui::TextEdit::singleline(&mut self.address).id(address_id).hint_text(tr("192.168.1.20:40772 or an invite link")).desired_width(f32::INFINITY))
-                        .on_hover_text(tr("An invite link (club-voice://...) also opens its room after you connect.")).changed()
-                    {
+                    let address = ui.add(egui::TextEdit::singleline(&mut self.address).id(address_id).hint_text(tr("192.168.1.20:40772 or an invite link")).desired_width(f32::INFINITY))
+                        .on_hover_text(tr("An invite link (club-voice://...) also opens its room after you connect."));
+                    submit |= address.lost_focus();
+                    if address.changed() {
                         self.owner_password.clear();
                         self.server_password.clear();
                         self.server_name.clear();
@@ -2697,14 +2701,14 @@ impl ShellApp {
                     }
                     self.invitation_row(ui);
                     ui.label(RichText::new(tr("Your name")).color(pal().muted));
-                    ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text(tr("How others see you")).desired_width(f32::INFINITY));
+                    submit |= ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text(tr("How others see you")).desired_width(f32::INFINITY)).lost_focus();
                     ui.label(RichText::new(tr("Server password (optional)")).color(pal().muted));
-                    ui.add(
+                    submit |= ui.add(
                         egui::TextEdit::singleline(&mut self.server_password)
                             .password(true)
                             .hint_text(tr("From the server owner"))
                             .desired_width(f32::INFINITY),
-                    );
+                    ).lost_focus();
                     egui::CollapsingHeader::new(tr("More connection options"))
                         .id_salt("cv-connect-options")
                         .default_open(!self.certificate_path.is_empty())
@@ -2761,7 +2765,11 @@ impl ShellApp {
                         Some(b) => resp.on_disabled_hover_text(b),
                         None => resp,
                     };
-                    if resp.clicked() {
+                    if resp.clicked()
+                        || (blocker.is_none()
+                            && submit
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
                         let ctx = ui.ctx().clone();
                         self.start_connect(&ctx);
                     }
@@ -2812,6 +2820,33 @@ impl ShellApp {
                 }
                 });
             }
+        }
+    }
+
+    fn import_file(&mut self, path: &std::path::Path) {
+        self.owner_password.clear();
+        self.server_password.clear();
+        self.pinned_certificate = None;
+        self.certificate_path.clear();
+        // Never fall back to a previously saved server if the invitation is broken.
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cvjoin"))
+        {
+            self.address.clear();
+            self.server_name.clear();
+        }
+        match net::read_certificate(path) {
+            Ok((cert, address)) => {
+                if let Some(address) = address {
+                    self.address = address;
+                    self.pinned_certificate = Some(cert);
+                } else {
+                    self.certificate_path = path.display().to_string();
+                }
+                self.join_error = None;
+            }
+            Err(error) => self.join_error = Some(error),
         }
     }
 
@@ -3571,36 +3606,37 @@ impl ShellApp {
             .rooms
             .iter()
             .any(|r| r.id == self.snap().current_room && r.members.iter().any(|m| m.id == id));
-        let no_invite = if here {
-            Some(tr("Already in your room"))
-        } else if self.live {
-            Some(tr(
-                "The server cannot deliver invitations yet. Use Copy invite in the room menu.",
-            ))
+        if self.live {
+            if !here && menu_item(ui, tr("Copy invite to this room"), None, None, false) {
+                self.pending
+                    .push(Action::InviteLink(self.snap().current_room));
+                self.close_popover();
+            }
         } else {
-            None
-        };
-        if menu_item(
-            ui,
-            tr("Invite to your room"),
-            Some(tr("Asks them to come to the room you are in")),
-            no_invite,
-            false,
-        ) {
-            self.pending.push(Action::InviteMember(id));
-            self.close_popover();
-        }
-        let no_dm = self
-            .live
-            .then_some(tr("This server has no private messages yet"));
-        if menu_item(
-            ui,
-            tr("Send message"),
-            Some(&trf("Private: only you and {0} see it", &[&name])),
-            no_dm,
-            false,
-        ) {
-            self.pending_dm = Some(id);
+            let no_invite = if here {
+                Some(tr("Already in your room"))
+            } else {
+                None
+            };
+            if menu_item(
+                ui,
+                tr("Invite to your room"),
+                Some(tr("Asks them to come to the room you are in")),
+                no_invite,
+                false,
+            ) {
+                self.pending.push(Action::InviteMember(id));
+                self.close_popover();
+            }
+            if menu_item(
+                ui,
+                tr("Send message"),
+                Some(&trf("Private: only you and {0} see it", &[&name])),
+                None,
+                false,
+            ) {
+                self.pending_dm = Some(id);
+            }
         }
         section(ui, "Only for you");
         let max_vol = 200;
@@ -6054,23 +6090,7 @@ impl eframe::App for ShellApp {
                 })
             });
             if let Some(path) = dropped {
-                match net::read_certificate(&path) {
-                    Ok((_, address)) => {
-                        if let Some(address) = address
-                            && self.address.trim() != address
-                        {
-                            self.address = address;
-                            self.server_name.clear();
-                            self.server_password.clear();
-                        }
-                        self.certificate_path = path.display().to_string();
-                        self.pinned_certificate = None;
-                        self.server_password.clear();
-                        self.owner_password.clear();
-                        self.join_error = None;
-                    }
-                    Err(error) => self.join_error = Some(error),
-                }
+                self.import_file(&path);
             }
         }
         if self.password.is_none()

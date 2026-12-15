@@ -853,8 +853,9 @@ pub enum Scenario {
     Speaking,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
+    pub invitation: Option<std::path::PathBuf>,
     pub scenario: Scenario,
     pub exit_after: Option<Duration>,
     /// Viewer role in the demo, to see which menu items each role gets.
@@ -866,11 +867,15 @@ pub struct Options {
 
 impl Options {
     pub fn from_args() -> Self {
+        Self::parse(std::env::args().skip(1))
+    }
+
+    fn parse(mut args: impl Iterator<Item = String>) -> Self {
+        let mut invitation = None;
         let mut scenario = Scenario::Idle;
         let mut exit_after = None;
         let mut role = Role::Moderator;
         let mut demo = false;
-        let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--scenario" => match args.next().as_deref() {
@@ -897,16 +902,35 @@ impl Options {
                     }
                 }
                 "--demo" => demo = true,
+                other
+                    if std::path::Path::new(other)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("cvjoin")) =>
+                {
+                    invitation = Some(other.into());
+                }
                 other => panic!("unknown argument {other}"),
             }
         }
         Self {
+            invitation,
             scenario,
             exit_after,
             role,
             demo,
         }
     }
+}
+
+#[test]
+fn open_with_accepts_invitation_paths_with_spaces_and_unicode() {
+    let path = r"C:\Мой сервер\Club Voice.CVJOIN";
+    let options = Options::parse([path.to_owned()].into_iter());
+    assert_eq!(
+        options.invitation.as_deref(),
+        Some(std::path::Path::new(path))
+    );
+    assert!(!options.demo);
 }
 
 /// Counts frames and reports one JSON line on stdout at exit, so the
