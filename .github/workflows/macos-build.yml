@@ -5,6 +5,7 @@ on:
     branches:
       - codex/macos-build-20261208
       - codex/desktop-preview
+      - codex/pr10-release-candidate
 
 permissions:
   contents: read
