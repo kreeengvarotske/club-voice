@@ -945,10 +945,11 @@ mod tests {
         // 5. Locked room: the owner creates one; wrong then right password.
         let owner = secret("CV_TEST_OWNER_FILE");
         assert!(ada.control(
-            Tag::Refresh,
+            Tag::Owner,
             Request::AuthenticateOwner { credential: owner }
         ));
-        let (_, snap, _) = snapshot(&ada, "owner auth");
+        let snap = reply(&ada, &Tag::Owner);
+        assert_eq!(snap.role, model::Role::Owner);
         let room_pw = "locked-room-test-1234".to_string();
         let existing = snap
             .rooms
@@ -964,8 +965,9 @@ mod tests {
                     parent: None,
                     access: rooms::RoomAccess::default(),
                 };
-                assert!(ada.control(Tag::Refresh, create));
-                let (_, snap, _) = snapshot(&ada, "room created");
+                let tag = Tag::CreateRoom { name: "Locked test".into() };
+                assert!(ada.control(tag.clone(), create));
+                let snap = reply(&ada, &tag);
                 snap.rooms
                     .iter()
                     .find(|r| r.name == "Locked test")
