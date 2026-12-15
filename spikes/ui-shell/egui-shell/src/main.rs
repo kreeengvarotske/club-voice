@@ -539,11 +539,14 @@ struct ShellApp {
     /// Live lines that arrived after the refresh request went out.
     live_since_refresh: usize,
     mic_pending: bool,
+    // Latest user intent, including a second toggle while the device is opening.
+    mic_target: bool,
     mic_feedback_pending: bool,
     /// The mic was on when sound went off; sound on turns it back on.
     mic_before_deafen: bool,
     audio_note: Option<String>,
     playback: Option<String>,
+    output_retry: Option<std::time::Instant>,
     devices: Option<Result<net::DeviceLists, String>>,
     device_scan: Option<std::sync::mpsc::Receiver<Result<net::DeviceLists, String>>>,
     next_device_scan: std::time::Instant,
@@ -652,10 +655,12 @@ impl ShellApp {
             history_refreshing: false,
             live_since_refresh: 0,
             mic_pending: false,
+            mic_target: false,
             mic_feedback_pending: false,
             mic_before_deafen: false,
             audio_note: None,
             playback: None,
+            output_retry: None,
             devices: None,
             device_scan: None,
             next_device_scan: std::time::Instant::now(),
@@ -975,9 +980,11 @@ impl ShellApp {
         self.chat_pending = None;
         self.history_note = None;
         self.mic_pending = false;
+        self.mic_target = false;
         self.mic_feedback_pending = false;
         self.audio_note = None;
         self.playback = None;
+        self.output_retry = None;
         // Keep the reconnect screen for an unexpected loss of connection.
         (self.disconnected, self.join_error) = if was_live {
             (reason, None)
@@ -1141,10 +1148,18 @@ impl ShellApp {
             }
             E::Playback(output) => {
                 self.playback = Some(output);
+                self.output_retry = None;
                 self.audio_note = None;
             }
             E::Microphone(result) => {
                 self.mic_pending = false;
+                if let Ok(device) = &result {
+                    self.local.mic_on = device.is_some();
+                    if self.local.mic_on != self.mic_target {
+                        self.set_mic(self.mic_target);
+                        return;
+                    }
+                }
                 if std::mem::take(&mut self.mic_feedback_pending)
                     && let Ok(device) = &result
                 {
@@ -1157,32 +1172,23 @@ impl ShellApp {
                         false,
                     );
                 }
-                match result {
-                    Ok(Some(_)) => {
-                        self.local.mic_on = true;
-                        // Sound went off while the mic was opening: close it
-                        // again and bring it back with sound, as for a mic
-                        // that was already on.
-                        if !self.local.sound_on {
-                            self.mic_before_deafen = true;
-                            self.toggle_mic();
-                        }
-                    }
-                    Ok(None) => self.local.mic_on = false,
-                    Err(e) => {
-                        self.local.mic_on = false;
-                        self.audio_note = Some(trf("Microphone unavailable. {0}", &[&e]));
-                    }
+                if let Err(e) = result {
+                    self.local.mic_on = false;
+                    self.mic_target = false;
+                    self.audio_note = Some(trf("Microphone unavailable. {0}", &[&e]));
                 }
             }
             E::PlaybackFailed(e) => {
                 self.playback = None;
+                self.output_retry = Some(std::time::Instant::now() + Duration::from_secs(3));
                 self.audio_note = Some(trf("Audio output unavailable. {0}", &[&e]));
             }
             E::AudioUnavailable(e) => {
                 self.playback = None;
+                self.output_retry = None;
                 self.local.mic_on = false;
                 self.mic_pending = false;
+                self.mic_target = false;
                 self.audio_note = Some(trf("Voice unavailable. {0}", &[&e]));
             }
         }
@@ -1300,7 +1306,8 @@ impl ShellApp {
                 self.password = None;
                 self.listener = listener;
                 if listener {
-                    self.local.mic_on = false;
+                    self.mic_before_deafen = false;
+                    self.set_mic(false);
                 }
                 let name = model::room_name(&next, room).to_owned();
                 let (title, hint) = if listener {
@@ -1409,21 +1416,26 @@ impl ShellApp {
         }));
     }
 
-    /// Whether your voice goes out this frame. Push to talk listens to its key
-    /// while the window is focused; voice activity sends speech above the sensitivity mark.
+    /// Apply capture intent before processing the next block of voice.
     fn sync_capture(&mut self, ctx: &egui::Context) {
         let Some(s) = &self.online else { return };
         let ptt = self.bind(BindSlot::PushToTalk);
+        let typing = ctx.memory(|m| m.focused().is_some());
         let held = ctx.input(|i| {
-            i.focused
+            i.raw.focused
                 && !i.viewport().minimized.unwrap_or(false)
-                && ptt.is_some_and(|b| i.key_down(b.key) && i.modifiers.matches_logically(b.mods))
+                && ptt.is_some_and(|b| {
+                    (!typing || b.function_key() || b.mods.any())
+                        && i.key_down(b.key)
+                        && i.modifiers.matches_logically(b.mods)
+                })
         });
         #[cfg(windows)]
         let held = self
             .background_keys
             .as_ref()
             .map_or(held, |keys| keys.held(BindSlot::PushToTalk));
+        let held = held && self.capturing.is_none();
         self.local.ptt_down = held;
         let pressed = self.talk_mode == TalkMode::VoiceActivity || held;
         let open = self.live
@@ -1473,17 +1485,22 @@ impl ShellApp {
         if self.live
             && self.snap().voice_presence_supported
             && self.last_presence != Some(presence)
-            && now >= self.next_presence_attempt
         {
-            let request = net::Request::SetVoicePresence {
-                presence: club_voice_protocol::online::rooms::VoicePresence {
-                    mic_muted: presence.mic_muted,
-                    deafened: presence.deafened,
-                },
-            };
-            if s.control(net::Tag::VoicePresence, request) {
-                self.last_presence = Some(presence);
-                self.next_presence_attempt = now + Duration::from_secs(1);
+            if now < self.next_presence_attempt {
+                ctx.request_repaint_after(self.next_presence_attempt - now);
+            } else {
+                let request = net::Request::SetVoicePresence {
+                    presence: club_voice_protocol::online::rooms::VoicePresence {
+                        mic_muted: presence.mic_muted,
+                        deafened: presence.deafened,
+                    },
+                };
+                if s.control(net::Tag::VoicePresence, request) {
+                    self.last_presence = Some(presence);
+                    self.next_presence_attempt = now + Duration::from_secs(1);
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
             }
         }
         if self.live && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
@@ -1494,25 +1511,21 @@ impl ShellApp {
     /// Mic button or key. Turning the mic on while sound is off turns sound
     /// back on, as you cannot talk without hearing the reply.
     fn mic_click(&mut self) {
-        let turning_on = !self.local.mic_on || self.listener;
+        let turning_on = !self.desired_mic() || self.listener;
         if turning_on && !self.local.sound_on {
             self.local.sound_on = true;
             self.mic_before_deafen = false;
             self.sync_voice_settings();
         }
-        if self.live {
-            self.mic_feedback_pending |= self.toggle_mic();
-        } else {
-            self.listener = false;
-            self.local.mic_on = turning_on;
-        }
+        self.listener = false;
+        self.mic_feedback_pending |= self.set_mic(turning_on);
     }
 
     /// Sound button. Sound off also turns the mic off; sound on brings the
     /// mic back if it was on before.
     fn sound_click(&mut self) {
         if self.local.sound_on {
-            self.mic_before_deafen = self.local.mic_on && !self.listener;
+            self.mic_before_deafen = self.desired_mic() && !self.listener;
             if self.mic_before_deafen {
                 self.set_mic(false);
             }
@@ -1528,26 +1541,30 @@ impl ShellApp {
         self.sync_voice_settings();
     }
 
-    fn set_mic(&mut self, on: bool) {
-        if on == self.local.mic_on {
-            return;
-        }
-        if self.live {
-            self.toggle_mic();
+    fn desired_mic(&self) -> bool {
+        if self.mic_pending {
+            self.mic_target
         } else {
-            self.local.mic_on = on;
+            self.local.mic_on
         }
     }
 
-    fn toggle_mic(&mut self) -> bool {
-        let Some(s) = &self.online else { return false };
-        let want = !self.local.mic_on || self.listener;
-        self.listener = false;
-        if want == self.local.mic_on {
+    fn set_mic(&mut self, on: bool) -> bool {
+        if on == self.desired_mic() {
             return false;
         }
+        if !self.live {
+            self.local.mic_on = on;
+            return false;
+        }
+        let Some(s) = &self.online else { return false };
+        if self.mic_pending {
+            self.mic_target = on;
+            return true;
+        }
         // Opening or closing the capture device is reported back as an event.
-        if s.voice().set_microphone(want) {
+        if s.voice().set_microphone(on) {
+            self.mic_target = on;
             self.mic_pending = true;
             s.voice().set_muted(true);
             self.audio_note = None;
@@ -1791,41 +1808,19 @@ impl ShellApp {
         // While typing, plain letter keys belong to the text field.
         let typing = ctx.memory(|m| m.focused().is_some());
         let usable = |b: Option<Bind>| b.filter(|b| !typing || b.function_key() || b.mods.any());
-        let (mute, deafen, up, down) = ctx.input(|i| {
-            (
-                usable(self.bind(BindSlot::Mute)).is_some_and(|b| b.pressed(i)),
-                usable(self.bind(BindSlot::Deafen)).is_some_and(|b| b.pressed(i)),
-                usable(self.bind(BindSlot::VolumeUp)).is_some_and(|b| b.pressed(i)),
-                usable(self.bind(BindSlot::VolumeDown)).is_some_and(|b| b.pressed(i)),
-            )
-        });
         #[cfg(windows)]
-        let (mute, deafen, up, down) =
-            self.background_keys
-                .as_ref()
-                .map_or((mute, deafen, up, down), |keys| {
-                    let pressed = keys.take_presses();
-                    (
-                        pressed(BindSlot::Mute),
-                        pressed(BindSlot::Deafen),
-                        pressed(BindSlot::VolumeUp),
-                        pressed(BindSlot::VolumeDown),
-                    )
-                });
-        if mute && self.room_allows_talk() {
-            self.mic_click();
+        while let Some(slot) = self.background_keys.as_ref().and_then(|keys| keys.next_press()) {
+            self.perform_shortcut(slot);
         }
-        if deafen && self.in_server() {
-            self.sound_click();
+        if !window_focused(ctx) {
+            return;
         }
-        if up || down {
-            let v = if up {
-                self.output_volume.saturating_add(VOLUME_STEP).min(100)
-            } else {
-                self.output_volume.saturating_sub(VOLUME_STEP)
-            };
-            self.set_output_volume(v);
-            self.toast(trf("Volume {0}%", &[&v]), "", false);
+        for slot in BindSlot::ALL {
+            if slot != BindSlot::PushToTalk
+                && usable(self.bind(slot)).is_some_and(|b| ctx.input(|i| b.pressed(i)))
+            {
+                self.perform_shortcut(slot);
+            }
         }
         let (back, forward) = ctx.input(|i| {
             (
@@ -1837,6 +1832,23 @@ impl ShellApp {
             self.chat_step(-1);
         } else if forward {
             self.chat_step(1);
+        }
+    }
+
+    fn perform_shortcut(&mut self, slot: BindSlot) {
+        match slot {
+            BindSlot::Mute if self.room_allows_talk() => self.mic_click(),
+            BindSlot::Deafen => self.sound_click(),
+            BindSlot::VolumeUp | BindSlot::VolumeDown => {
+                let v = if slot == BindSlot::VolumeUp {
+                    self.output_volume.saturating_add(VOLUME_STEP).min(100)
+                } else {
+                    self.output_volume.saturating_sub(VOLUME_STEP)
+                };
+                self.set_output_volume(v);
+                self.toast(trf("Volume {0}%", &[&v]), "", false);
+            }
+            _ => {}
         }
     }
 
@@ -5020,10 +5032,12 @@ impl ShellApp {
             self.local.mic_on,
         ) {
             if selected[0] != self.applied_devices[0] && self.local.mic_on {
+                self.mic_target = true;
                 self.mic_pending = true;
                 session.voice().set_muted(true);
             }
             self.applied_devices = selected;
+            self.output_retry = None;
         }
     }
 
@@ -5040,7 +5054,10 @@ impl ShellApp {
                         self.devices = Some(result);
                     }
                     self.device_scan = None;
-                    self.apply_audio_devices(recovered && self.playback.is_none());
+                    let retry = self
+                        .output_retry
+                        .is_some_and(|at| std::time::Instant::now() >= at);
+                    self.apply_audio_devices((recovered || retry) && self.playback.is_none());
                 }
                 Err(TryRecvError::Disconnected) => self.device_scan = None,
                 Err(TryRecvError::Empty) => {}
@@ -6654,14 +6671,25 @@ fn lit(resp: egui::Response) -> egui::Response {
     resp
 }
 
+fn window_focused(ctx: &egui::Context) -> bool {
+    // In a minimized logic-only pass egui updates raw input, while the
+    // processed focus and key events can still describe the last visible frame.
+    ctx.input(|i| i.raw.focused && !i.viewport().minimized.unwrap_or(false))
+}
+
 #[cfg(windows)]
 impl ShellApp {
     fn update_background_keys(&mut self, ctx: &egui::Context) {
-        let focused =
-            ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
-        let active = self.live && self.capturing.is_none() && !focused;
+        let active = self.live && self.capturing.is_none() && !window_focused(ctx);
         if !active {
-            self.background_keys = None;
+            if let Some(keys) = self.background_keys.take()
+                && self.live
+                && self.capturing.is_none()
+            {
+                while let Some(slot) = keys.next_press() {
+                    self.perform_shortcut(slot);
+                }
+            }
         } else if self.background_keys.is_none() {
             let bindings = BindSlot::ALL.map(|slot| self.bind(slot));
             self.background_keys = background_keys::BackgroundKeys::start(ctx.clone(), bindings);
@@ -6874,6 +6902,63 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod device_label_tests {
+    /// Use a scratch user data directory and a working output device.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn failed_playback_reopens_without_inventory_changes() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut app = ShellApp::new(Options {
+            invitation: None,
+            scenario: Scenario::Idle,
+            exit_after: None,
+            role: Role::Member,
+            demo: false,
+        });
+        app.ctx = Some(ctx.clone());
+        app.nickname = "Playback test".into();
+        app.connection_sounds = false;
+        app.devices = Some(Ok(club_voice_client::devices::enumerate().unwrap()));
+        app.host_server(local_server::Reach::ThisPc);
+        let wait = |app: &mut ShellApp, ready: fn(&ShellApp) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(12);
+            while !ready(app) {
+                app.poll_net();
+                app.refresh_audio_devices(&ctx);
+                assert!(app.join_error.is_none(), "{:?}", app.join_error);
+                assert!(std::time::Instant::now() < deadline, "{:?}", app.audio_note);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&mut app, |app| app.live && app.playback.is_some());
+        let original = app.playback.clone();
+        let devices = app.applied_devices.clone();
+        // Force a real output-open failure in the audio worker. The UI's
+        // preferred endpoint and the Windows device inventory stay unchanged.
+        assert!(app.online.as_ref().unwrap().voice().select_devices(
+            devices[0].clone(), Some("Club Voice absent output".into()), false
+        ));
+        wait(&mut app, |app| app.output_retry.is_some());
+        assert!(app.playback.is_none());
+        wait(&mut app, |app| app.playback.is_some());
+        assert_eq!(app.playback, original);
+        assert_eq!(app.applied_devices, devices);
+        assert!(app.live && !app.local.mic_on);
+        app.stop_server();
+    }
+
+    #[test]
+    fn logic_only_focus_uses_current_window_input() {
+        let ctx = eframe::egui::Context::default();
+        let mut input = eframe::egui::RawInput::default();
+        input.focused = false;
+        let _ = ctx.run_logic(&input, |ctx| assert!(!super::window_focused(ctx)));
+        input.focused = true;
+        input.viewports.get_mut(&input.viewport_id).unwrap().minimized = Some(true);
+        let _ = ctx.run_logic(&input, |ctx| assert!(!super::window_focused(ctx)));
+    }
+
     /// Run with an isolated user data directory, like the embedded LAN tests.
     #[test]
     #[ignore]
@@ -6907,6 +6992,33 @@ mod device_label_tests {
         };
         app.host_server(local_server::Reach::ThisPc);
         wait_for_owner(&mut app);
+        #[cfg(windows)]
+        {
+            // Exercise the real minimized logic path without sending keystrokes to other apps.
+            let mut input = egui::RawInput::default();
+            input.focused = false;
+            input.viewports.get_mut(&input.viewport_id).unwrap().minimized = Some(true);
+            app.output_volume = 100;
+            app.background_keys = Some(background_keys::BackgroundKeys::from_presses(&[
+                BindSlot::VolumeDown, BindSlot::VolumeDown, BindSlot::Mute, BindSlot::Mute,
+            ]));
+            let _ = ctx.run_logic(&input, |ctx| {
+                app.update_background_keys(ctx);
+                app.shortcuts(ctx);
+                app.sync_capture(ctx);
+            });
+            assert_eq!(app.output_volume, 80);
+            assert_eq!(settings::Settings::load().output_volume, 80);
+            assert!(!app.desired_mic());
+            assert!(app.online.as_ref().unwrap().voice().is_muted());
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            while app.mic_pending {
+                app.poll_net();
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!app.local.mic_on);
+        }
         app.apply_online(Action::Disconnect);
         assert!(!app.live && app.local_server.is_some());
         app.start_connect(&ctx);

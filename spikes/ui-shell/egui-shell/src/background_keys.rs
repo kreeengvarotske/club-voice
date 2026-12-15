@@ -1,6 +1,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -87,10 +88,33 @@ fn new_presses(
 pub struct BackgroundKeys {
     stop: Arc<AtomicBool>,
     held: Arc<AtomicU8>,
-    presses: Arc<AtomicU8>,
+    presses: Receiver<BindSlot>,
+}
+
+// Keep separate presses in order, even when the minimized window wakes
+// only once for multiple key transitions. PTT uses the latest held state.
+fn queue_presses(tx: &SyncSender<BindSlot>, fresh: u8) {
+    for slot in BindSlot::ALL {
+        if slot != BindSlot::PushToTalk && fresh & (1 << slot as u8) != 0 {
+            let _ = tx.try_send(slot);
+        }
+    }
 }
 
 impl BackgroundKeys {
+    #[cfg(test)]
+    pub fn from_presses(slots: &[BindSlot]) -> Self {
+        let (tx, presses) = mpsc::sync_channel(slots.len());
+        for &slot in slots {
+            tx.try_send(slot).unwrap();
+        }
+        Self {
+            stop: Arc::default(),
+            held: Arc::default(),
+            presses,
+        }
+    }
+
     pub fn start(
         ctx: egui::Context,
         bindings: [Option<Bind>; BindSlot::ALL.len()],
@@ -99,16 +123,14 @@ impl BackgroundKeys {
         if bindings.iter().all(Option::is_none) {
             return None;
         }
+        let (presses, receive) = mpsc::sync_channel(64);
         let worker = Self {
             stop: Arc::default(),
             held: Arc::default(),
-            presses: Arc::default(),
+            presses: receive,
         };
-        let (stop, held, presses) = (
-            worker.stop.clone(),
-            worker.held.clone(),
-            worker.presses.clone(),
-        );
+        let stop = worker.stop.clone();
+        let held = worker.held.clone();
         thread::Builder::new()
             .name("cv-background-keys".into())
             .spawn(move || {
@@ -122,14 +144,14 @@ impl BackgroundKeys {
                     ctx.request_repaint();
                 }
                 while !stop.load(Relaxed) {
-                    thread::sleep(Duration::from_millis(16));
+                    thread::sleep(Duration::from_millis(8));
                     let current = device.get_keys();
                     let next = pressed_bindings(&bindings, &current);
                     let fresh = new_presses(&bindings, next, &previous);
                     previous = current;
                     if next != last || fresh != 0 {
                         held.store(next, Relaxed);
-                        presses.fetch_or(fresh, Relaxed);
+                        queue_presses(&presses, fresh);
                         last = next;
                         ctx.request_repaint();
                     }
@@ -143,9 +165,8 @@ impl BackgroundKeys {
         self.held.load(Relaxed) & (1 << slot as u8) != 0
     }
 
-    pub fn take_presses(&self) -> impl Fn(BindSlot) -> bool + use<> {
-        let pressed = self.presses.swap(0, Relaxed);
-        move |slot| pressed & (1 << slot as u8) != 0
+    pub fn next_press(&self) -> Option<BindSlot> {
+        self.presses.try_recv().ok()
     }
 }
 
@@ -160,6 +181,30 @@ mod tests {
     use super::*;
     use Keycode::*;
     use egui::Key;
+
+    #[test]
+    fn minimized_window_preserves_repeated_taps_and_order() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let bindings = BindSlot::ALL.map(|slot| Chord::from_bind(slot.default_bind()));
+        for keys in [
+            &[LControl, Down][..],
+            &[RControl, Down],
+            &[LControl, Up],
+            &[F10],
+            &[F10],
+            &[F8],
+        ] {
+            queue_presses(
+                &tx,
+                new_presses(&bindings, pressed_bindings(&bindings, keys), &[]),
+            );
+        }
+        use BindSlot::*;
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [VolumeDown, VolumeDown, VolumeUp, Deafen, Deafen]
+        );
+    }
 
     #[test]
     fn background_bindings_require_exact_modifiers() {
