@@ -18,6 +18,7 @@ pub struct LastLogin {
     pub server_name: String,
     /// Certificate or invitation file for a private server.
     pub certificate_path: String,
+    pub pinned_certificate: Option<Vec<u8>>,
 }
 
 impl LastLogin {
@@ -28,6 +29,9 @@ impl LastLogin {
             name: text("name"),
             server_name: text("server_name"),
             certificate_path: text("certificate_path"),
+            pinned_certificate: v["pinned_certificate"]
+                .as_str()
+                .and_then(|s| data_encoding::BASE64URL_NOPAD.decode(s.as_bytes()).ok()),
         };
         (!login.address.is_empty() || !login.certificate_path.is_empty()).then_some(login)
     }
@@ -38,12 +42,20 @@ impl LastLogin {
             "name": self.name,
             "server_name": self.server_name,
             "certificate_path": self.certificate_path,
+            "pinned_certificate": self.pinned_certificate.as_deref().map(|cert| data_encoding::BASE64URL_NOPAD.encode(cert)),
         })
     }
 
     pub fn load() -> Option<Self> {
         let bytes = fs::read(path()?).ok()?;
         Self::from_json(&serde_json::from_slice(&bytes).ok()?)
+    }
+
+    pub fn forget() {
+        if let Some(path) = path() {
+            let _ = fs::remove_file(path.with_extension("json.tmp"));
+            let _ = fs::remove_file(path);
+        }
     }
 
     /// Best effort, through a temporary file so a crash mid-write keeps the
@@ -83,6 +95,7 @@ mod tests {
             name: "Maxim".into(),
             server_name: "Dorm".into(),
             certificate_path: "C:\\club-voice.der".into(),
+            pinned_certificate: Some(vec![1, 2, 3]),
         };
         let v = login.to_json();
         assert!(v.get("password").is_none());

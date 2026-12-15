@@ -19,6 +19,7 @@ use club_voice_protocol::online::discovery::LOCAL_CERTIFICATE_NAME;
 use club_voice_protocol::online::invite::LocalInvite;
 use club_voice_protocol::online::{DEFAULT_PORT, valid_invite};
 use club_voice_server::online::OnlineHost;
+use data_encoding::BASE64URL_NOPAD;
 use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::i18n::trf;
@@ -41,6 +42,86 @@ pub struct HostInfo {
     pub owner_password: String,
     /// `.cvjoin` file for another computer (local network only).
     pub invitation: Option<PathBuf>,
+}
+
+pub const LINK_PREFIX: &str = "club-voice://join/";
+
+/// A guest link is a bearer credential. Only the public certificate is remembered.
+pub struct GuestLink {
+    pub address: SocketAddrV4,
+    pub certificate: Vec<u8>,
+    pub password: String,
+    pub room: Option<u32>,
+}
+
+impl GuestLink {
+    pub fn parse(text: &str) -> Option<Self> {
+        let body = text.trim().strip_prefix(LINK_PREFIX)?;
+        if body.len() > 6000 {
+            return None;
+        }
+        let (endpoint, payload) = body.split_once('/')?;
+        let (encoded, secret) = payload.split_once('#').unwrap_or((payload, ""));
+        let (encoded, room) = match encoded.split_once("/room/") {
+            Some((cert, id)) => (cert, Some(id.parse().ok()?)),
+            None => (encoded, None),
+        };
+        let address = endpoint.parse().ok()?;
+        let certificate = BASE64URL_NOPAD.decode(encoded.as_bytes()).ok()?;
+        let password = String::from_utf8(BASE64URL_NOPAD.decode(secret.as_bytes()).ok()?).ok()?;
+        if !(valid_invite(&password) || (room.is_some() && secret.is_empty())) {
+            return None;
+        }
+        let invite = checked_invite(address, certificate).ok()?;
+        let (address, certificate) = invite.into_parts();
+        Some(Self {
+            address,
+            certificate,
+            password,
+            room,
+        })
+    }
+}
+
+fn checked_invite(address: SocketAddrV4, certificate: Vec<u8>) -> io::Result<LocalInvite> {
+    if LocalInvite::supports_address(address) {
+        LocalInvite::new(address, certificate)
+    } else {
+        LocalInvite::direct(address, certificate)
+    }
+}
+
+impl HostInfo {
+    pub fn export_direct(&self, address: SocketAddrV4) -> io::Result<PathBuf> {
+        let directory = folder().ok_or_else(|| io::Error::other("No server folder"))?;
+        let path = directory.join(format!(
+            "Club Voice-{}-{}.cvjoin",
+            address.ip(),
+            address.port()
+        ));
+        let mut bytes = vec![];
+        LocalInvite::direct(address, self.certificate.clone())?.write(&mut bytes)?;
+        write_new(&path, &bytes)?;
+        Ok(path)
+    }
+
+    pub fn guest_link(&self, address: SocketAddrV4) -> io::Result<String> {
+        checked_invite(address, self.certificate.clone())?;
+        Ok(format!(
+            "{LINK_PREFIX}{address}/{}#{}",
+            BASE64URL_NOPAD.encode(&self.certificate),
+            BASE64URL_NOPAD.encode(self.server_password.as_bytes())
+        ))
+    }
+}
+
+pub fn public_address(text: &str, port: u16) -> Option<SocketAddrV4> {
+    let text = text.trim();
+    let address = text
+        .parse::<SocketAddrV4>()
+        .or_else(|_| text.parse().map(|ip| SocketAddrV4::new(ip, port)))
+        .ok()?;
+    LocalInvite::supports_public_address(address).then_some(address)
 }
 
 pub struct LocalServer {
@@ -295,6 +376,36 @@ pub fn lan_ok(ip: Ipv4Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_links_keep_owner_credentials_out_and_reject_bad_endpoints() {
+        let info = HostInfo {
+            address: "10.0.0.2:40772".parse().unwrap(),
+            certificate: vec![1, 2, 3],
+            server_password: "guest-password-for-test".into(),
+            owner_password: "owner-password-for-test".into(),
+            invitation: None,
+        };
+        for endpoint in ["10.0.0.2:40772", "13.60.64.17:50000"] {
+            let endpoint = endpoint.parse().unwrap();
+            let link = info.guest_link(endpoint).unwrap();
+            let guest = GuestLink::parse(&link).unwrap();
+            assert_eq!(guest.address, endpoint);
+            assert_eq!(guest.password, info.server_password);
+            assert_eq!(guest.certificate, info.certificate);
+            let room_link = format!("{}/room/4", link.split_once('#').unwrap().0);
+            let room_guest = GuestLink::parse(&room_link).unwrap();
+            assert_eq!(room_guest.room, Some(4));
+            assert!(room_guest.password.is_empty());
+            assert!(!link.contains(&BASE64URL_NOPAD.encode(info.owner_password.as_bytes())));
+            assert!(GuestLink::parse(link.split_once('#').unwrap().0).is_none());
+            assert!(
+                GuestLink::parse(&link.replace(&endpoint.to_string(), "127.0.0.1:42")).is_none()
+            );
+        }
+        assert!(public_address("100.64.1.1", 40772).is_none());
+        assert_eq!(public_address("13.60.64.17", 40772).unwrap().port(), 40772);
+    }
 
     #[test]
     fn profile_is_made_once_and_kept() {

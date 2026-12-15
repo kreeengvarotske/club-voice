@@ -1072,7 +1072,22 @@ mod tests {
                 .is_some_and(|path| path.is_file())
         );
         let (first, _) = join_local(&host.info, "LAN test A");
-        let (second, snap) = join_local(&host.info, "LAN test B");
+        let std::net::SocketAddr::V4(lan) = host.info.address else {
+            unreachable!()
+        };
+        let link = host.info.guest_link(lan).unwrap();
+        let guest = crate::local_server::GuestLink::parse(&link).unwrap();
+        let (second, snap) = join_local(
+            &crate::local_server::HostInfo {
+                address: guest.address.into(),
+                certificate: guest.certificate,
+                server_password: guest.password,
+                owner_password: String::new(),
+                invitation: None,
+            },
+            "LAN test B",
+        );
+        assert_eq!(snap.role, model::Role::Member);
         assert_eq!(
             snap.rooms
                 .iter()

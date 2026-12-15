@@ -264,7 +264,7 @@ impl ShellApp {
         let modal = egui::Modal::new(egui::Id::unique("cv-admin"))
             .frame(popup_frame())
             .show(ctx, |ui| {
-                ui.set_width(560.0);
+                ui.set_width(super::settings_width(ctx, 880.0));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr("Server settings")).strong().size(18.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -284,11 +284,12 @@ impl ShellApp {
                 });
                 ui.separator();
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                let max_h = (ctx.content_rect().height() - 140.0).max(180.0);
+                let max_h = super::settings_height(ctx);
                 // Fixed height, so the panel does not jump when a form opens.
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height(max_h.min(460.0))
+                    .min_scrolled_height(max_h)
+                    .max_height(max_h)
                     .show(ui, |ui| match self.admin.tab {
                         AdminTab::Rooms => self.admin_rooms(ui),
                         AdminTab::People => self.admin_people(ui),
@@ -523,8 +524,11 @@ impl ShellApp {
                     if edit.clicked() {
                         self.admin.form = Some(RoomForm::edit(room));
                     }
-                    let sub_why =
-                        (!role.manages_rooms()).then_some(tr("Only room managers and the owner"));
+                    let sub_why = if room.temporary {
+                        Some(tr("Built-in and temporary rooms stay as they are"))
+                    } else {
+                        (!role.manages_rooms()).then_some(tr("Only room managers and the owner"))
+                    };
                     let sub =
                         ui.add_enabled(sub_why.is_none(), egui::Button::new(tr("Add subroom")));
                     let sub = match sub_why {

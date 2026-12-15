@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - codex/macos-build-20261208
+      - codex/desktop-preview
 
 permissions:
   contents: read
@@ -12,7 +13,7 @@ jobs:
   build:
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -22,7 +23,7 @@ jobs:
           - runner: macos-15-intel
             arch: x86_64
     env:
-      CARGO_BUILD_JOBS: "3"
+      CARGO_BUILD_JOBS: "4"
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       RUSTUP_TOOLCHAIN: "1.99.1"

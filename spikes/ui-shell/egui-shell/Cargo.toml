@@ -19,6 +19,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 time = "0.3"
 ring = "0.17"
 serde_json = "1"
+data-encoding = "2"
 # Interface language default. Already in this lockfile through Slint and iced;
 # no dependencies of its own on Windows, macOS or Linux.
 sys-locale = "0.3"
