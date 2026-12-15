@@ -508,9 +508,12 @@ struct ShellApp {
     live: bool,
     server_password: String,
     certificate_path: String,
+    pinned_certificate: Option<Vec<u8>>,
+    public_endpoint: String,
     join_error: Option<String>,
     /// Kept in memory only, for Reconnect.
     last_form: Option<net::JoinForm>,
+    last_join_as_host: bool,
     /// Start screen details to remember once this connection succeeds.
     pending_login: Option<last_login::LastLogin>,
     /// Owner password typed on the start screen. Memory only, never saved.
@@ -627,8 +630,11 @@ impl ShellApp {
             live: false,
             server_password: String::new(),
             certificate_path: String::new(),
+            pinned_certificate: None,
+            public_endpoint: String::new(),
             join_error: None,
             last_form: None,
+            last_join_as_host: false,
             pending_login: None,
             owner_password: String::new(),
             owner_auth: None,
@@ -672,13 +678,18 @@ impl ShellApp {
             local: LocalState::default(),
         };
         app.load_settings();
-        if app.remember_last_connection && let Some(login) = last_login::LastLogin::load() {
+        if app.remember_last_connection
+            && let Some(login) = last_login::LastLogin::load()
+        {
             app.address = login.address;
             app.nickname = login.name;
             app.server_name = login.server_name;
             app.certificate_path = login.certificate_path;
+            app.pinned_certificate = login.pinned_certificate;
         }
-        if app.options.demo {
+        if let Some(path) = app.options.invitation.take() {
+            app.import_file(&path);
+        } else if app.options.demo {
             app.enter_demo();
         }
         app
@@ -803,17 +814,37 @@ impl ShellApp {
     }
 
     fn start_connect(&mut self, ctx: &egui::Context) {
+        // Disconnect leaves the embedded host running. Use the same verified
+        // owner path as "Join it again", only for its exact local endpoint.
+        if self.certificate_path.is_empty()
+            && self.pinned_certificate.is_none()
+            && self.server_password.is_empty()
+            && self.owner_password.is_empty()
+            && let Some(host) = &self.local_server
+            && self.address.trim() == host.info.address.to_string()
+        {
+            self.host_server(host.reach);
+            return;
+        }
+        if self.address.trim().starts_with(local_server::LINK_PREFIX) {
+            self.import_guest_link();
+            return;
+        }
         self.invite_room = None;
         if let Some(invite) = model::RoomInvite::parse(&self.address) {
             self.address = invite.address;
             self.invite_room = Some(invite.room);
         }
         let certificate = if self.certificate_path.trim().is_empty() {
-            None
+            self.pinned_certificate.clone()
         } else {
             match net::read_certificate(std::path::Path::new(self.certificate_path.trim())) {
                 Ok((cert, address)) => {
                     if let Some(a) = address {
+                        if !self.address.trim().is_empty() && self.address.trim() != a {
+                            self.join_error = Some(tr("The invitation is for another address. Drop it again or remove the file.").into());
+                            return;
+                        }
                         self.address = a;
                     }
                     Some(cert)
@@ -831,14 +862,19 @@ impl ShellApp {
             certificate,
         };
         // The password is left out on purpose.
-        self.pending_login = self.remember_last_connection.then(|| last_login::LastLogin {
-            address: form.address.clone(),
-            name: form.name.clone(),
-            server_name: self.server_name.trim().to_string(),
-            certificate_path: self.certificate_path.trim().to_string(),
-        });
+        self.pending_login = self
+            .remember_last_connection
+            .then(|| last_login::LastLogin {
+                address: form.address.clone(),
+                name: form.name.clone(),
+                server_name: self.server_name.trim().to_string(),
+                // Keep the verified public certificate even if the download is moved.
+                certificate_path: String::new(),
+                pinned_certificate: form.certificate.clone(),
+            });
         self.owner_auth =
             (!self.owner_password.is_empty()).then(|| std::mem::take(&mut self.owner_password));
+        self.last_join_as_host = false;
         self.connect_with(form, ctx);
     }
 
@@ -862,7 +898,11 @@ impl ShellApp {
         };
         self.invite_room = None;
         self.pending_login = None;
+        self.last_join_as_host = true;
         self.owner_auth = Some(info.owner_password.clone());
+        self.pinned_certificate = None;
+        self.certificate_path.clear();
+        self.server_password.clear();
         self.owner_password.clear();
         self.server_name = String::new();
         let form = net::JoinForm {
@@ -960,7 +1000,9 @@ impl ShellApp {
         match event {
             E::Connected => {
                 // Only a connection that worked replaces the saved details.
-                if let Some(login) = self.pending_login.take() && self.remember_last_connection {
+                if let Some(login) = self.pending_login.take()
+                    && self.remember_last_connection
+                {
                     login.save();
                 }
                 self.live = true;
@@ -1381,9 +1423,7 @@ impl ShellApp {
         let held = self
             .background_keys
             .as_ref()
-            .map_or(held, |keys| {
-                keys.held(BindSlot::PushToTalk)
-            });
+            .map_or(held, |keys| keys.held(BindSlot::PushToTalk));
         self.local.ptt_down = held;
         let pressed = self.talk_mode == TalkMode::VoiceActivity || held;
         let open = self.live
@@ -1541,7 +1581,23 @@ impl ShellApp {
         } else {
             self.address.trim().to_string()
         };
-        let link = model::RoomInvite { address, room }.link();
+        let link = if let Some(cert) = self
+            .last_form
+            .as_ref()
+            .filter(|_| self.live)
+            .and_then(|form| form.certificate.as_ref())
+            && let Ok(endpoint) = address.parse::<std::net::SocketAddrV4>()
+            && (local_server::lan_ok(*endpoint.ip())
+                || local_server::public_address(&address, endpoint.port()).is_some())
+        {
+            format!(
+                "{}{endpoint}/{}/room/{room}",
+                local_server::LINK_PREFIX,
+                data_encoding::BASE64URL_NOPAD.encode(cert)
+            )
+        } else {
+            model::RoomInvite { address, room }.link()
+        };
         if let Some(ctx) = &self.ctx {
             ctx.copy_text(link);
         }
@@ -2143,6 +2199,14 @@ impl ShellApp {
             Action::Reconnect => {
                 self.disconnected = None;
                 if let (Some(form), Some(ctx)) = (self.last_form.clone(), self.ctx.clone()) {
+                    if self.last_join_as_host
+                        && let Some(host) = &self.local_server
+                        && form.address == host.info.address.to_string()
+                        && form.certificate.as_ref() == Some(&host.info.certificate)
+                        && form.password == host.info.server_password
+                    {
+                        self.owner_auth = Some(host.info.owner_password.clone());
+                    }
                     self.connect_with(form, &ctx);
                 }
                 return;
@@ -2293,6 +2357,17 @@ impl ShellApp {
             if self.live && ui.button(tr("Disconnect")).clicked() {
                 self.close_popover();
                 self.confirm = Some(Confirm::Disconnect);
+            }
+            if self.live
+                && self.local_server.as_ref().is_some_and(|host| {
+                    matches!(host.reach, local_server::Reach::Lan(_))
+                        && self.address == host.info.address.to_string()
+                })
+                && ui.button(tr("Invite friends")).clicked()
+            {
+                self.open(Popover::Server {
+                    anchor: resp.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -2746,34 +2821,48 @@ impl ShellApp {
                 );
                 ui.add_space(2.0);
                 let connecting = self.online.is_some() && !self.live;
+                let mut submit = false;
                 ui.add_enabled_ui(!connecting, |ui| {
-                    let had_address = !self.address.trim().is_empty();
                     ui.label(RichText::new(tr("Server address")).color(pal().muted));
-                    if ui.add(egui::TextEdit::singleline(&mut self.address).hint_text(tr("192.168.1.20:40772 or an invite link")).desired_width(f32::INFINITY))
-                        .on_hover_text(tr("An invite link (club-voice://...) also opens its room after you connect.")).changed()
-                    {
-                        self.owner_password.clear();
-                        if had_address {
-                            self.server_password.clear();
-                            self.server_name.clear();
-                            if std::path::Path::new(self.certificate_path.trim())
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("cvjoin"))
-                            {
-                                self.certificate_path.clear();
+                    let address_id = ui.make_persistent_id("join-address");
+                    if ui.memory(|m| m.has_focus(address_id)) {
+                        let pasted = ui.input_mut(|input| {
+                            let index = input.events.iter().position(|event| matches!(event,
+                                egui::Event::Paste(text) if text.trim().starts_with(local_server::LINK_PREFIX)))?;
+                            match input.events.remove(index) {
+                                egui::Event::Paste(text) => Some(text),
+                                _ => None,
                             }
+                        });
+                        if let Some(link) = pasted {
+                            self.address = link;
+                            self.import_guest_link();
+                        }
+                    }
+                    let address = ui.add(egui::TextEdit::singleline(&mut self.address).id(address_id).hint_text(tr("192.168.1.20:40772 or an invite link")).desired_width(f32::INFINITY))
+                        .on_hover_text(tr("An invite link (club-voice://...) also opens its room after you connect."));
+                    submit |= address.lost_focus();
+                    if address.changed() {
+                        self.owner_password.clear();
+                        self.server_password.clear();
+                        self.server_name.clear();
+                        self.pinned_certificate = None;
+                        self.certificate_path.clear();
+                        self.join_error = None;
+                        if self.address.trim().starts_with(local_server::LINK_PREFIX) {
+                            self.import_guest_link();
                         }
                     }
                     self.invitation_row(ui);
                     ui.label(RichText::new(tr("Your name")).color(pal().muted));
-                    ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text(tr("How others see you")).desired_width(f32::INFINITY));
+                    submit |= ui.add(egui::TextEdit::singleline(&mut self.nickname).hint_text(tr("How others see you")).desired_width(f32::INFINITY)).lost_focus();
                     ui.label(RichText::new(tr("Server password (optional)")).color(pal().muted));
-                    ui.add(
+                    submit |= ui.add(
                         egui::TextEdit::singleline(&mut self.server_password)
                             .password(true)
                             .hint_text(tr("From the server owner"))
                             .desired_width(f32::INFINITY),
-                    );
+                    ).lost_focus();
                     egui::CollapsingHeader::new(tr("More connection options"))
                         .id_salt("cv-connect-options")
                         .default_open(!self.certificate_path.is_empty())
@@ -2788,6 +2877,8 @@ impl ShellApp {
                             )
                             .on_hover_text(tr("A private server proves who it is with this file. Leave empty for a hosted server with a public certificate.")).changed()
                             {
+                                self.pinned_certificate = None;
+                                self.server_password.clear();
                                 self.owner_password.clear();
                             }
                             ui.label(RichText::new(tr("Owner password (optional)")).color(pal().muted));
@@ -2828,7 +2919,11 @@ impl ShellApp {
                         Some(b) => resp.on_disabled_hover_text(b),
                         None => resp,
                     };
-                    if resp.clicked() {
+                    if resp.clicked()
+                        || (blocker.is_none()
+                            && submit
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
                         let ctx = ui.ctx().clone();
                         self.start_connect(&ctx);
                     }
@@ -2838,6 +2933,8 @@ impl ShellApp {
                 });
                 if let Some(err) = &self.join_error {
                     ui.label(RichText::new(i18n::retranslate(err)).color(pal().off));
+                } else if let Some(reason) = blocker {
+                    ui.label(RichText::new(reason).color(pal().muted));
                 } else {
                     ui.label(
                         RichText::new(tr(
@@ -2848,7 +2945,8 @@ impl ShellApp {
                     );
                 }
                 self.host_section(ui, connecting);
-                section(ui, "Or look around first");
+                ui.add_space(8.0);
+                egui::CollapsingHeader::new(tr("Or look around first")).show(ui, |ui| {
                 ui.label(
                     RichText::new(tr("The demo is a made-up club with test people in rooms. Try the menus, passwords and moderation. Nothing leaves your PC."))
                         .color(pal().muted),
@@ -2874,13 +2972,73 @@ impl ShellApp {
                 if primary(ui, "Open demo").clicked() {
                     self.enter_demo();
                 }
+                });
             }
         }
     }
 
+    fn import_file(&mut self, path: &std::path::Path) {
+        self.owner_password.clear();
+        self.server_password.clear();
+        self.pinned_certificate = None;
+        self.certificate_path.clear();
+        // Never fall back to a previously saved server if the invitation is broken.
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cvjoin"))
+        {
+            self.address.clear();
+            self.server_name.clear();
+        }
+        match net::read_certificate(path) {
+            Ok((cert, address)) => {
+                if let Some(address) = address {
+                    self.address = address;
+                    self.pinned_certificate = Some(cert);
+                } else {
+                    self.certificate_path = path.display().to_string();
+                }
+                self.join_error = None;
+            }
+            Err(error) => self.join_error = Some(error),
+        }
+    }
+
+    fn import_guest_link(&mut self) {
+        let link = std::mem::take(&mut self.address);
+        self.owner_password.clear();
+        self.server_password.clear();
+        self.server_name.clear();
+        self.pinned_certificate = None;
+        self.certificate_path.clear();
+        let Some(guest) = local_server::GuestLink::parse(&link) else {
+            self.join_error =
+                Some(tr("Invalid guest link. Copy the full link from the host.").into());
+            return;
+        };
+        let address = guest.address.to_string();
+        self.address = match guest.room {
+            Some(room) => model::RoomInvite { address, room }.link(),
+            None => address,
+        };
+        self.pinned_certificate = Some(guest.certificate);
+        self.server_password = guest.password;
+        self.join_error = None;
+    }
+
     fn invitation_row(&mut self, ui: &mut egui::Ui) {
+        if self.pinned_certificate.is_some() {
+            ui.label(RichText::new(tr("Guest certificate loaded")).color(pal().speaking));
+            return;
+        }
         if self.certificate_path.trim().is_empty() {
-            ui.label(RichText::new(tr("Have a .cvjoin file? Drop it here to fill the server address.")).small().color(pal().muted));
+            ui.label(
+                RichText::new(tr(
+                    "Have a .cvjoin file? Drop it here to fill the server address.",
+                ))
+                .small()
+                .color(pal().muted),
+            );
             return;
         }
         ui.horizontal(|ui| {
@@ -2889,10 +3047,10 @@ impl ShellApp {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or(path);
-            ui.label(RichText::new(file).small())
-                .on_hover_text(path);
+            ui.label(RichText::new(file).small()).on_hover_text(path);
             if ui.small_button(tr("Remove file")).clicked() {
                 self.certificate_path.clear();
+                self.server_password.clear();
                 self.owner_password.clear();
                 self.join_error = None;
             }
@@ -3604,13 +3762,10 @@ impl ShellApp {
                     } else {
                         ("Leave room", "Go back to the Lobby")
                     };
-                    let leave = egui::Button::new(
-                        RichText::new(tr(label))
-                            .color(Color32::WHITE)
-                            .strong(),
-                    )
-                    .fill(pal().danger)
-                    .min_size(Vec2::new(if compact { 84.0 } else { 110.0 }, 36.0));
+                    let leave =
+                        egui::Button::new(RichText::new(tr(label)).color(Color32::WHITE).strong())
+                            .fill(pal().danger)
+                            .min_size(Vec2::new(if compact { 84.0 } else { 110.0 }, 36.0));
                     let resp = lit(ui.add_enabled(disconnect || !in_lobby, leave))
                         .on_disabled_hover_text(tr("You are in the Lobby"));
                     if resp.on_hover_text(tr(hint)).clicked() {
@@ -3650,11 +3805,15 @@ impl ShellApp {
             .show(ctx, |ui| {
                 popup_frame().show(ui, |ui| {
                     ui.set_width(MENU_WIDTH);
-                    match p {
-                        Popover::Member { id, moving, .. } => self.member_menu(ui, id, moving),
-                        Popover::Room { id, .. } => self.room_menu(ui, id),
-                        Popover::Server { .. } => self.server_menu(ui),
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt(("menu", self.popover_frame))
+                        .max_height((ctx.content_rect().height() - 48.0).max(100.0))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| match p {
+                            Popover::Member { id, moving, .. } => self.member_menu(ui, id, moving),
+                            Popover::Room { id, .. } => self.room_menu(ui, id),
+                            Popover::Server { .. } => self.server_menu(ui),
+                        });
                 });
             })
             .response;
@@ -3710,41 +3869,40 @@ impl ShellApp {
             .rooms
             .iter()
             .any(|r| r.id == self.snap().current_room && r.members.iter().any(|m| m.id == id));
-        let no_invite = if here {
-            Some(tr("Already in your room"))
-        } else if self.live {
-            Some(tr(
-                "The server cannot deliver invitations yet. Use Copy invite in the room menu.",
-            ))
+        if self.live {
+            if !here && menu_item(ui, tr("Copy invite to this room"), None, None, false) {
+                self.pending
+                    .push(Action::InviteLink(self.snap().current_room));
+                self.close_popover();
+            }
         } else {
-            None
-        };
-        if menu_item(
-            ui,
-            tr("Invite to your room"),
-            Some(tr("Asks them to come to the room you are in")),
-            no_invite,
-            false,
-        ) {
-            self.pending.push(Action::InviteMember(id));
-            self.close_popover();
-        }
-        let no_dm = self
-            .live
-            .then_some(tr("This server has no private messages yet"));
-        if menu_item(
-            ui,
-            tr("Send message"),
-            Some(&trf("Private: only you and {0} see it", &[&name])),
-            no_dm,
-            false,
-        ) {
-            self.pending_dm = Some(id);
+            let no_invite = if here {
+                Some(tr("Already in your room"))
+            } else {
+                None
+            };
+            if menu_item(
+                ui,
+                tr("Invite to your room"),
+                Some(tr("Asks them to come to the room you are in")),
+                no_invite,
+                false,
+            ) {
+                self.pending.push(Action::InviteMember(id));
+                self.close_popover();
+            }
+            if menu_item(
+                ui,
+                tr("Send message"),
+                Some(&trf("Private: only you and {0} see it", &[&name])),
+                None,
+                false,
+            ) {
+                self.pending_dm = Some(id);
+            }
         }
         self.role_items(ui, id, role, false);
         section(ui, "Only for you");
-        // The live voice engine plays people at up to 100% until the server
-        // team's client library allows more; the demo shows the full range.
         let max_vol = 200;
         let mut vol = (self.local.volume_of(id) as u32).min(max_vol);
         let mut muted = self.local.locally_muted.contains(&id);
@@ -4065,29 +4223,35 @@ impl ShellApp {
             return;
         }
         section(ui, "Manage room");
-        let _ = menu_item(
-            ui,
-            tr("Create subroom..."),
-            None,
-            Some(tr(NOT_IN_BUILD)),
-            false,
-        );
-        let _ = menu_item(
-            ui,
-            tr("Rename and access..."),
-            None,
-            Some(tr(NOT_IN_BUILD)),
-            false,
-        );
-        let _ = menu_item(
-            ui,
-            tr("Change password..."),
-            None,
-            Some(tr(NOT_IN_BUILD)),
-            false,
-        );
+        if self.live && !room.temporary {
+            let create = menu_item(ui, tr("Create subroom..."), None, None, false);
+            let editable = viewer == Role::Owner && !model::is_builtin_room(id);
+            let edit = editable && menu_item(ui, tr("Rename and access..."), None, None, false);
+            let password = editable && menu_item(ui, tr("Change password..."), None, None, false);
+            if create || edit || password {
+                let mut form = if create {
+                    admin::RoomForm::create(Some(id))
+                } else {
+                    admin::RoomForm::edit(&room)
+                };
+                if password {
+                    form.new_password = true;
+                    form.mode = if form.mode.needs_role() {
+                        admin::AccessMode::RoleAndPassword
+                    } else {
+                        admin::AccessMode::Password
+                    };
+                }
+                self.admin.form = Some(form);
+                self.settings_page = Some(SettingsPage::Rooms);
+                self.admin.open = true;
+                self.close_popover();
+            }
+        }
         let delete_blocked = if viewer != Role::Owner {
             Some(tr("Only the owner can delete rooms"))
+        } else if room.temporary {
+            Some(tr("Built-in and temporary rooms stay as they are"))
         } else if model::is_builtin_room(id) {
             Some(tr("Built-in room: Lobby, Team A and Team B always stay"))
         } else if self.snap().rooms.iter().any(|r| r.parent == Some(id)) {
@@ -4245,6 +4409,41 @@ impl ShellApp {
             return;
         };
         section(ui, "Your server");
+        if let std::net::SocketAddr::V4(lan) = info.address
+            && local_server::lan_ok(*lan.ip())
+        {
+            ui.label(
+                RichText::new(tr(
+                    "Guest links include the server password. Share privately.",
+                ))
+                .small(),
+            );
+            if ui.button(tr("Copy LAN link")).clicked() {
+                self.copy_guest_link(ui, &info, lan);
+            }
+            egui::CollapsingHeader::new(tr("Friends on the internet")).show(ui, |ui| {
+                ui.label(trf("Forward UDP to {0}. Enter your public IPv4 and external port.", &[&lan.to_string()]));
+                ui.add(egui::TextEdit::singleline(&mut self.public_endpoint)
+                    .hint_text(tr("Public IPv4 or IPv4:port")).desired_width(f32::INFINITY));
+                if let Some(public) = local_server::public_address(&self.public_endpoint, lan.port()) {
+                    if ui.button(tr("Copy internet link")).clicked() {
+                        self.copy_guest_link(ui, &info, public);
+                    }
+                    if ui.button(tr("Save internet .cvjoin without password")).clicked() {
+                        match info.export_direct(public) {
+                            Ok(path) => {
+                                ui.ctx().copy_text(path.display().to_string());
+                                self.toast(tr("Invitation path copied."), tr("Send this .cvjoin file to the other computer"), false);
+                            }
+                            Err(error) => self.toast(tr("Could not create the guest link."), error.to_string(), true),
+                        }
+                    }
+                    ui.label(tr("External access is unverified. If your ISP uses CGNAT, join a hosted server together."));
+                } else {
+                    ui.label(tr("Direct access requires a public IPv4 address and an open UDP port."));
+                }
+            });
+        }
         if let Some(path) = &info.invitation {
             if menu_item(
                 ui,
@@ -4282,6 +4481,25 @@ impl ShellApp {
         ) {
             self.pending.push(Action::StopServer);
             self.close_popover();
+        }
+    }
+
+    fn copy_guest_link(
+        &mut self,
+        ui: &egui::Ui,
+        info: &local_server::HostInfo,
+        address: std::net::SocketAddrV4,
+    ) {
+        if let Ok(link) = info.guest_link(address) {
+            ui.ctx().copy_text(link);
+            self.close_popover();
+            self.toast(
+                tr("Guest link copied."),
+                tr("Paste it into Server address and enter a nickname."),
+                false,
+            );
+        } else {
+            self.toast(tr("Could not create the guest link."), "", true);
         }
     }
 
@@ -4340,7 +4558,11 @@ impl ShellApp {
             self.save_settings();
         }
         ui.label(
-            RichText::new(tr("Keys work while the Club Voice window is focused. Side mouse buttons go back and forward between chats."))
+            RichText::new(if cfg!(windows) {
+                tr("Shortcuts also work when minimized. Esc cancels a binding and Backspace clears it.")
+            } else {
+                tr("Keys work while the Club Voice window is focused. Side mouse buttons go back and forward between chats.")
+            })
                 .small()
                 .color(pal().dim),
         );
@@ -4387,7 +4609,9 @@ impl ShellApp {
     /// server, laid out like Discord's: it covers most of the window, pages
     /// on the left, the page on the right, Esc or the cross closes it.
     fn settings_window(&mut self, ctx: &egui::Context) {
-        let Some(current) = self.settings_page else { return };
+        let Some(current) = self.settings_page else {
+            return;
+        };
         if self.scale_preview.is_some() {
             return;
         }
@@ -4543,24 +4767,43 @@ impl ShellApp {
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(tr("Message text")).on_hover_text(tr("Size of chat messages only. Names and buttons follow the interface size."));
+            ui.label(tr("Message text")).on_hover_text(tr(
+                "Size of chat messages only. Names and buttons follow the interface size.",
+            ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button(tr("Reset")).on_hover_text(tr("Back to 14")).clicked() {
+                if ui
+                    .small_button(tr("Reset"))
+                    .on_hover_text(tr("Back to 14"))
+                    .clicked()
+                {
                     self.message_size = settings::DEFAULT_MESSAGE_SIZE;
                     self.save_settings();
                 }
-                let r = ui.add(egui::Slider::new(&mut self.message_size, settings::MESSAGE_SIZES).step_by(1.0).fixed_decimals(0));
+                let r = ui.add(
+                    egui::Slider::new(&mut self.message_size, settings::MESSAGE_SIZES)
+                        .step_by(1.0)
+                        .fixed_decimals(0),
+                );
                 if r.drag_stopped() || (r.changed() && !r.dragged()) {
                     self.save_settings();
                 }
             });
         });
-        egui::Frame::new().fill(pal().raised).corner_radius(CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.label(RichText::new(tr("Rotate to B after this round.")).size(self.message_size).color(pal().text));
-        });
+        egui::Frame::new()
+            .fill(pal().raised)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(tr("Rotate to B after this round."))
+                        .size(self.message_size)
+                        .color(pal().text),
+                );
+            });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(tr("Theme")).on_hover_text(tr("Dark or light colours for the whole window."));
+            ui.label(tr("Theme"))
+                .on_hover_text(tr("Dark or light colours for the whole window."));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut light = self.light_theme;
                 ui.selectable_value(&mut light, true, tr("Light"));
@@ -4571,20 +4814,35 @@ impl ShellApp {
             });
         });
         ui.horizontal(|ui| {
-            ui.label(tr("Chat background")).on_hover_text(tr("A faint pattern behind the chat. Messages stay on plain bubbles."));
+            ui.label(tr("Chat background")).on_hover_text(tr(
+                "A faint pattern behind the chat. Messages stay on plain bubbles.",
+            ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.checkbox(&mut self.chat_pattern, tr("Pattern")).changed() {
                     self.save_settings();
                 }
             });
         });
-        if ui.checkbox(&mut self.show_members, tr("Show the member list")).changed() {
+        if ui
+            .checkbox(&mut self.show_members, tr("Show the member list"))
+            .changed()
+        {
             self.save_settings();
         }
     }
 
     fn connection_settings(&mut self, ui: &mut egui::Ui) {
-        if ui.checkbox(&mut self.remember_last_connection, tr("Remember the last connection")).changed() {
+        if ui
+            .checkbox(
+                &mut self.remember_last_connection,
+                tr("Remember the last connection"),
+            )
+            .changed()
+        {
+            if !self.remember_last_connection {
+                self.pending_login = None;
+                last_login::LastLogin::forget();
+            }
             self.save_settings();
         }
         ui.label(tr("Restore the server address, name and invitation when Club Voice opens. Passwords are never saved."));
@@ -6456,24 +6714,14 @@ impl eframe::App for ShellApp {
                 i.raw.dropped_files.iter().find_map(|file| {
                     let path = file.path();
                     path.extension()
-                        .filter(|ext| ext.eq_ignore_ascii_case("cvjoin") || ext.eq_ignore_ascii_case("der"))
+                        .filter(|ext| {
+                            ext.eq_ignore_ascii_case("cvjoin") || ext.eq_ignore_ascii_case("der")
+                        })
                         .map(|_| path.to_path_buf())
                 })
             });
             if let Some(path) = dropped {
-                match net::read_certificate(&path) {
-                    Ok((_, address)) => {
-                        if let Some(address) = address && self.address.trim() != address {
-                            self.address = address;
-                            self.server_name.clear();
-                            self.server_password.clear();
-                        }
-                        self.certificate_path = path.display().to_string();
-                        self.owner_password.clear();
-                        self.join_error = None;
-                    }
-                    Err(error) => self.join_error = Some(error),
-                }
+                self.import_file(&path);
             }
         }
         if self.password.is_none()
@@ -6543,8 +6791,8 @@ impl eframe::App for ShellApp {
         if let Some(id) = self.pending_dm.take() {
             self.open_dm(id);
         }
-        self.dialogs(&ctx);
         self.settings_window(&ctx);
+        self.dialogs(&ctx);
         self.ban_window(&ctx);
         self.scale_dialog(&ctx);
         self.apply();
@@ -6607,7 +6855,7 @@ fn main() -> eframe::Result {
     let options = Options::from_args();
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Club Voice (egui shell)")
+            .with_title("Club Voice")
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size(settings::MIN_WINDOW),
         ..Default::default()
@@ -6626,6 +6874,50 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod device_label_tests {
+    /// Run with an isolated user data directory, like the embedded LAN tests.
+    #[test]
+    #[ignore]
+    fn primary_button_and_reconnect_restore_embedded_owner() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut app = ShellApp::new(Options {
+            invitation: None,
+            scenario: Scenario::Idle,
+            exit_after: None,
+            role: Role::Member,
+            demo: false,
+        });
+        app.ctx = Some(ctx.clone());
+        app.nickname = "Owner test".into();
+        app.connection_sounds = false;
+        let wait_for_owner = |app: &mut ShellApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while app.snap().role != Role::Owner {
+                app.poll_net();
+                assert!(app.join_error.is_none(), "{:?}", app.join_error);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "owner sign-in timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(app.live);
+            assert!(app.pending_login.is_none());
+            assert!(!app.local.mic_on);
+        };
+        app.host_server(local_server::Reach::ThisPc);
+        wait_for_owner(&mut app);
+        app.apply_online(Action::Disconnect);
+        assert!(!app.live && app.local_server.is_some());
+        app.start_connect(&ctx);
+        wait_for_owner(&mut app);
+        app.end_session(Some("test disconnect".into()));
+        app.apply_online(Action::Reconnect);
+        wait_for_owner(&mut app);
+        app.stop_server();
+        assert!(!app.live && app.local_server.is_none());
+    }
+
     #[test]
     fn arrival_sound_is_only_for_new_people_in_the_current_room() {
         let before = super::model::demo_snapshot();

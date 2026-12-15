@@ -1,4 +1,4 @@
-//! Versioned LAN and VPN invitations carry only the endpoint and public certificate.
+//! Invitations carry only the endpoint and public certificate. Version 1 stays LAN-only.
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
@@ -7,6 +7,7 @@ use std::{
 
 pub const EXTENSION: &str = "cvjoin";
 const VERSION: u8 = 1;
+const DIRECT_VERSION: u8 = 2;
 const MAX_BYTES: usize = 20 * 1024;
 const MAX_CERTIFICATE: usize = 4096;
 
@@ -19,6 +20,28 @@ pub struct LocalInvite {
 }
 
 impl LocalInvite {
+    pub fn supports_public_address(address: SocketAddrV4) -> bool {
+        let ip = address.ip();
+        let [a, b, c, _] = ip.octets();
+        address.port() != 0
+            && !Self::supports_address(address)
+            && !ip.is_loopback()
+            && !ip.is_link_local()
+            && !ip.is_documentation()
+            && !matches!(a, 0 | 224..=255)
+            && !matches!((a, b, c), (192, 0, 0) | (192, 88, 99) | (198, 18..=19, _))
+    }
+
+    pub fn direct(address: SocketAddrV4, certificate: Vec<u8>) -> io::Result<Self> {
+        let invite = Self {
+            version: DIRECT_VERSION,
+            address,
+            certificate,
+        };
+        invite.validate()?;
+        Ok(invite)
+    }
+
     pub fn supports_address(address: SocketAddrV4) -> bool {
         let ip = address.ip();
         address.port() != 0 && (ip.is_private() || matches!(ip.octets(), [100, 64..=127, _, _]))
@@ -57,10 +80,12 @@ impl LocalInvite {
     }
 
     fn validate(&self) -> io::Result<()> {
-        if self.version != VERSION
-            || !Self::supports_address(self.address)
-            || self.certificate.is_empty()
-            || self.certificate.len() > MAX_CERTIFICATE
+        let valid_address = match self.version {
+            VERSION => Self::supports_address(self.address),
+            DIRECT_VERSION => Self::supports_public_address(self.address),
+            _ => false,
+        };
+        if !valid_address || self.certificate.is_empty() || self.certificate.len() > MAX_CERTIFICATE
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -74,6 +99,33 @@ impl LocalInvite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_invites_are_explicit_and_never_target_local_or_reserved_hosts() {
+        let endpoint = "13.60.64.17:40772".parse().unwrap();
+        assert!(LocalInvite::new(endpoint, vec![1]).is_err());
+        let mut bytes = vec![];
+        LocalInvite::direct(endpoint, vec![1])
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+        assert_eq!(
+            LocalInvite::read(&bytes[..]).unwrap().into_parts(),
+            (endpoint, vec![1])
+        );
+        for invalid in [
+            "10.0.0.1:42",
+            "100.72.0.1:42",
+            "127.0.0.1:42",
+            "169.254.1.1:42",
+            "224.1.1.1:42",
+            "192.0.2.1:42",
+            "0.0.0.0:42",
+            "1.1.1.1:0",
+        ] {
+            assert!(LocalInvite::direct(invalid.parse().unwrap(), vec![1]).is_err());
+        }
+    }
 
     #[test]
     fn invitation_round_trips_without_accepting_extra_fields_or_public_addresses() {

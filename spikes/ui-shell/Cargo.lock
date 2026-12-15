@@ -626,6 +626,7 @@ dependencies = [
  "club-voice-server",
  "cpal",
  "cv-ui-model",
+ "data-encoding",
  "device_query",
  "eframe 0.37.0",
  "quinn",

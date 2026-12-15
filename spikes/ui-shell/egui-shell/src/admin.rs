@@ -467,8 +467,11 @@ impl ShellApp {
                     if edit.clicked() {
                         self.admin.form = Some(RoomForm::edit(room));
                     }
-                    let sub_why =
-                        (!role.manages_rooms()).then_some(tr("Only room managers and the owner"));
+                    let sub_why = if room.temporary {
+                        Some(tr("Built-in and temporary rooms stay as they are"))
+                    } else {
+                        (!role.manages_rooms()).then_some(tr("Only room managers and the owner"))
+                    };
                     let sub =
                         ui.add_enabled(sub_why.is_none(), egui::Button::new(tr("Add subroom")));
                     let sub = match sub_why {
