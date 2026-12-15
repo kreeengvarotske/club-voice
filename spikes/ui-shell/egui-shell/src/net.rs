@@ -1120,7 +1120,9 @@ mod tests {
     #[ignore]
     fn local_server_message_deletion() {
         use crate::local_server::{LocalServer, Reach};
-        let host = LocalServer::start(Reach::ThisPc).expect("server starts");
+        let profile = tempfile::tempdir().expect("isolated server profile");
+        let host = LocalServer::start_in(Reach::ThisPc, profile.path().to_path_buf())
+            .expect("server starts");
         let info = host.info.clone();
         let (owner, _) = join_local(&info, "Olga");
         assert!(owner.control(

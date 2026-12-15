@@ -1,7 +1,7 @@
+use crate::online_room_storage::Identity;
 use club_voice_protocol::online::{
     CHAT_HISTORY_BYTES, CHAT_HISTORY_LIMIT, ChatLine, rooms, valid_chat, valid_name,
 };
-use crate::online_room_storage::Identity;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -14,7 +14,7 @@ use std::{
 /// author and field names.
 const MAX_RECORD_BYTES: usize = 4096;
 
-/// One journal record. A deleted message is overwritten in place by
+/// One journal record. A deleted message is replaced by
 /// `{"deleted":true}` padded with spaces, so every record keeps its byte
 /// offset, which is the message ID clients see.
 #[derive(Default, Deserialize, Serialize)]
@@ -87,7 +87,10 @@ impl History {
         let start = if offset == 0 {
             0
         } else {
-            bytes.iter().position(|&byte| byte == b'\n').map_or(end, |i| i + 1)
+            bytes
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .map_or(end, |i| i + 1)
         };
         if start >= end {
             return Ok(Vec::new());
@@ -120,7 +123,7 @@ impl History {
         Ok(lines)
     }
 
-    /// Overwrites one message so its text is gone from disk. `allow` sees the
+    /// Replaces one message in the journal. `allow` sees the
     /// author's identity (None for messages saved without one).
     pub fn delete(
         &self,
@@ -129,7 +132,8 @@ impl History {
         allow: impl FnOnce(Option<&Identity>) -> bool,
     ) -> Result<(), DeleteError> {
         let _write = self.io.lock().unwrap();
-        let mut file = match OpenOptions::new().read(true).write(true).open(self.journal(room)) {
+        let path = self.journal(room);
+        let mut file = match File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(DeleteError::Unknown);
@@ -175,9 +179,23 @@ impl History {
             return Err(DeleteError::Unknown);
         }
         tombstone.resize(len, b' ');
-        file.seek(SeekFrom::Start(message))?;
-        file.write_all(&tombstone)?;
-        file.sync_data()?;
+        // A failed write must leave the entire original journal readable.
+        // Copy straight to a sibling file so journal size does not affect memory.
+        file.rewind()?;
+        let mut replacement = tempfile::NamedTempFile::new_in(&self.directory)?;
+        replacement
+            .as_file()
+            .set_permissions(file.metadata()?.permissions())?;
+        let copied = io::copy(&mut (&mut file).take(message), &mut replacement)?;
+        if copied != message {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
+        replacement.write_all(&tombstone)?;
+        file.seek(SeekFrom::Start(message + len as u64))?;
+        io::copy(&mut file, &mut replacement)?;
+        drop(file);
+        replacement.as_file().sync_all()?;
+        replacement.persist(path).map_err(|error| error.error)?;
         Ok(())
     }
 
@@ -340,7 +358,9 @@ mod tests {
         fs::write(history.file(3), rooms::encode(&[line(0)]).unwrap()).unwrap();
         assert_eq!(history.read(3, None).unwrap()[0].unix_ms, 0);
         for index in 1..=(CHAT_HISTORY_LIMIT * 2) {
-            history.append(3, line(index as u64), None, || true).unwrap();
+            history
+                .append(3, line(index as u64), None, || true)
+                .unwrap();
         }
         let path = history.journal(3);
         OpenOptions::new()
@@ -386,9 +406,15 @@ mod tests {
             id: None,
             own: false,
         };
-        history.append(5, line("first"), Some(&alice), || true).unwrap();
-        history.append(5, line("secret words"), Some(&alice), || true).unwrap();
-        history.append(5, line("third"), Some(&bob), || true).unwrap();
+        history
+            .append(5, line("first"), Some(&alice), || true)
+            .unwrap();
+        history
+            .append(5, line("secret words"), Some(&alice), || true)
+            .unwrap();
+        history
+            .append(5, line("third"), Some(&bob), || true)
+            .unwrap();
         history.append(5, line("old"), None, || true).unwrap();
         let lines = history.read(5, Some(&alice)).unwrap();
         let ids: Vec<u64> = lines.iter().map(|l| l.id.unwrap()).collect();
@@ -400,9 +426,18 @@ mod tests {
         assert!(history.read(5, None).unwrap().iter().all(|l| !l.own));
 
         // Not a record start, past the end, and refused by the caller.
-        assert!(matches!(history.delete(5, ids[1] + 1, |_| true), Err(DeleteError::Unknown)));
-        assert!(matches!(history.delete(5, 1 << 40, |_| true), Err(DeleteError::Unknown)));
-        assert!(matches!(history.delete(9, 0, |_| true), Err(DeleteError::Unknown)));
+        assert!(matches!(
+            history.delete(5, ids[1] + 1, |_| true),
+            Err(DeleteError::Unknown)
+        ));
+        assert!(matches!(
+            history.delete(5, 1 << 40, |_| true),
+            Err(DeleteError::Unknown)
+        ));
+        assert!(matches!(
+            history.delete(9, 0, |_| true),
+            Err(DeleteError::Unknown)
+        ));
         let mut seen = None;
         assert!(matches!(
             history.delete(5, ids[1], |author| {
@@ -424,16 +459,35 @@ mod tests {
 
         let before = fs::metadata(history.journal(5)).unwrap().len();
         assert!(history.delete(5, ids[1], |_| true).is_ok());
-        assert!(matches!(history.delete(5, ids[1], |_| true), Err(DeleteError::Unknown)));
+        assert!(matches!(
+            history.delete(5, ids[1], |_| true),
+            Err(DeleteError::Unknown)
+        ));
         assert_eq!(fs::metadata(history.journal(5)).unwrap().len(), before);
-        assert!(!fs::read_to_string(history.journal(5)).unwrap().contains("secret"));
+        assert!(
+            !fs::read_to_string(history.journal(5))
+                .unwrap()
+                .contains("secret")
+        );
         let after = history.read(5, Some(&bob)).unwrap();
         assert_eq!(
-            after.iter().map(|l| (l.id.unwrap(), l.text.as_str(), l.own)).collect::<Vec<_>>(),
-            [(ids[0], "first", false), (ids[2], "third", true), (ids[3], "old", false)]
+            after
+                .iter()
+                .map(|l| (l.id.unwrap(), l.text.as_str(), l.own))
+                .collect::<Vec<_>>(),
+            [
+                (ids[0], "first", false),
+                (ids[2], "third", true),
+                (ids[3], "old", false)
+            ]
         );
         // New messages still append after the overwritten record.
-        history.append(5, line("fourth"), Some(&bob), || true).unwrap();
-        assert_eq!(history.read(5, None).unwrap().last().unwrap().text, "fourth");
+        history
+            .append(5, line("fourth"), Some(&bob), || true)
+            .unwrap();
+        assert_eq!(
+            history.read(5, None).unwrap().last().unwrap().text,
+            "fourth"
+        );
     }
 }

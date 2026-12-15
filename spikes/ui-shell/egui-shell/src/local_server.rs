@@ -138,6 +138,10 @@ impl LocalServer {
     /// Start the server and wait until it listens. Errors are plain text.
     pub fn start(reach: Reach) -> Result<Self, String> {
         let folder = folder().ok_or_else(|| "No user data folder for the server.".to_string())?;
+        Self::start_in(reach, folder)
+    }
+
+    pub(crate) fn start_in(reach: Reach, folder: PathBuf) -> Result<Self, String> {
         let profile = prepare_profile(&folder).map_err(|e| {
             trf(
                 "Could not prepare the server folder {0}: {1}",
