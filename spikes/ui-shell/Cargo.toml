@@ -15,3 +15,8 @@ unsafe_code = "forbid"
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# Room passwords use 600,000 PBKDF2 rounds; unoptimized, the embedded server
+# in the live tests takes longer than their 10 s reply timeout.
+[profile.dev.package.ring]
+opt-level = 3

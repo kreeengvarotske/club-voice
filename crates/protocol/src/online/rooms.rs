@@ -74,6 +74,12 @@ pub enum Request {
     Unban {
         ban: u32,
     },
+    /// Removes one saved room message. Authors may delete their own
+    /// messages; owners and moderators may delete any message.
+    DeleteMessage {
+        room: u32,
+        message: u64,
+    },
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -221,6 +227,8 @@ pub struct Snapshot {
     pub server_bans_supported: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub role_selection_supported: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chat_deletion_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bans: Option<BanPage>,
     pub rooms: Vec<Room>,
@@ -268,6 +276,7 @@ pub enum Error {
     UnknownBan,
     SharedStaffAddress,
     ResponseTooLarge,
+    UnknownMessage,
 }
 
 pub type Reply = Result<Snapshot, Error>;

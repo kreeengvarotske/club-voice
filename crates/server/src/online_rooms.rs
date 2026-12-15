@@ -243,6 +243,7 @@ impl Rooms {
             | Request::Ban { .. }
             | Request::ListBans { .. }
             | Request::Unban { .. }
+            | Request::DeleteMessage { .. }
             | Request::SetServerVoice { .. } => return Err(Error::InvalidRequest),
             Request::AuthenticateOwner { credential } => {
                 if !valid_invite(&credential) || self.owner_credential.as_ref() != Some(&credential)
@@ -327,6 +328,13 @@ impl Rooms {
             return Err(Error::PermissionDenied);
         }
         Ok(())
+    }
+
+    /// The persistent identity and role of a session, if it is still here.
+    pub fn author(&self, member: u64) -> Option<(Option<Identity>, Role)> {
+        self.members
+            .get(&member)
+            .map(|member| (member.identity, member.role))
     }
 
     pub fn audit_member(&self, id: u64) -> Option<online_audit::Member> {
@@ -585,14 +593,27 @@ impl Rooms {
         member: u64,
         next: impl FnOnce(Role) -> Role,
     ) -> Result<(Option<Identity>, Role, RoleGrants), Error> {
-        if self.members.get(&owner).ok_or(Error::UnknownMember)?.role != Role::Owner {
-            return Err(Error::PermissionDenied);
-        }
+        let actor = self.members.get(&owner).ok_or(Error::UnknownMember)?.role;
         let target = self.members.get(&member).ok_or(Error::UnknownMember)?;
         if target.role == Role::Owner {
             return Err(Error::PermissionDenied);
         }
         let role = next(target.role);
+        // As in Discord, an admin manages the roles below their own: they can
+        // make someone a moderator or a user, but not an admin, and cannot
+        // change another admin. The owner can change everyone but the owner.
+        let allowed = match actor {
+            Role::Owner => true,
+            Role::RoomManagerModerator => {
+                owner != member
+                    && target.role != Role::RoomManagerModerator
+                    && role != Role::RoomManagerModerator
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(Error::PermissionDenied);
+        }
         let mut grants = self.grants.clone();
         if let Some(identity) = target.identity {
             for (enabled, set) in [
@@ -701,6 +722,8 @@ impl Rooms {
             server_voice_supported: true,
             server_bans_supported: self.server_bans_enabled,
             role_selection_supported: true,
+            // Saved history is what messages are deleted from.
+            chat_deletion_supported: self.server_bans_enabled,
             bans: None,
             member_id: id,
             role: member.role,

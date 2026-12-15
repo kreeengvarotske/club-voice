@@ -1,6 +1,6 @@
 //! Room-scoped voice relay for a certificate-authenticated QUIC endpoint.
 use crate::{
-    AdmissionError, online_audit,
+    AdmissionError, online_audit, online_chat_history,
     online_bans::Bans,
     online_room_storage::{Record, Store},
     online_rooms::{ROOM_LIMIT, Rooms},
@@ -722,10 +722,18 @@ async fn record_chat(member: &Membership, room: u32, text: &str, store: Arc<Stor
             .as_millis()
             .try_into()
             .unwrap_or(u64::MAX),
+        id: None,
+        own: false,
     };
     let state = member.lobby.clone();
+    let author = state
+        .lock()
+        .unwrap()
+        .rooms
+        .author(member.stream)
+        .and_then(|(identity, _)| identity);
     let result = tokio::task::spawn_blocking(move || {
-        store.chat.append(room, line, || {
+        store.chat.append(room, line, author.as_ref(), || {
             state.lock().unwrap().rooms.persistent_room(room)
         })
     })
@@ -750,7 +758,14 @@ async fn chat_history(member: &Membership, room: u32) -> online::HistoryReply {
             .cloned()
             .ok_or(HistoryError::Unavailable)?
     };
-    let lines = tokio::task::spawn_blocking(move || store.chat.read(room))
+    let reader = member
+        .lobby
+        .lock()
+        .unwrap()
+        .rooms
+        .author(member.stream)
+        .and_then(|(identity, _)| identity);
+    let lines = tokio::task::spawn_blocking(move || store.chat.read(room, reader.as_ref()))
         .await
         .map_err(|_| HistoryError::Unavailable)?
         .map_err(|_| HistoryError::Unavailable)?;
@@ -879,6 +894,7 @@ async fn room_request(member: &Membership, request: wire_rooms::Request) -> wire
             .await
             .map_err(|_| Error::StorageUnavailable)?
         }
+        Request::DeleteMessage { room, message } => delete_message(member, room, message).await,
         action @ (Request::Move { .. } | Request::Kick { .. } | Request::SetServerVoice { .. }) => {
             let lobby = member.lobby.clone();
             tokio::task::spawn_blocking(move || moderate_member(&lobby, id, action))
@@ -949,6 +965,80 @@ async fn room_request(member: &Membership, request: wire_rooms::Request) -> wire
         }
         request => member.lobby.lock().unwrap().rooms.handle(id, request),
     }
+}
+
+/// Authors delete their own saved messages; owners and moderators delete any.
+/// Everyone who can read the room is told to fetch its history again.
+async fn delete_message(member: &Membership, room: u32, message: u64) -> wire_rooms::Reply {
+    use online_chat_history::DeleteError;
+    use wire_rooms::Error;
+    let (store, identity, role) = {
+        let state = member.lobby.lock().unwrap();
+        if !state.rooms.may_access_room(member.stream, room) {
+            return Err(Error::PermissionDenied);
+        }
+        let (identity, role) = state
+            .rooms
+            .author(member.stream)
+            .ok_or(Error::UnknownMember)?;
+        let store = state
+            .history_store(room)
+            .cloned()
+            .ok_or(Error::StorageUnavailable)?;
+        (store, identity, role)
+    };
+    let staff = role.can_moderate();
+    let writer = store.clone();
+    let deleted = tokio::task::spawn_blocking(move || {
+        let mut own = false;
+        let result = writer.chat.delete(room, message, |author| {
+            own = author.is_some() && author == identity.as_ref();
+            own || staff
+        });
+        result.map(|()| own)
+    })
+    .await
+    .map_err(|_| Error::StorageUnavailable)?;
+    let own = match deleted {
+        Ok(own) => own,
+        Err(DeleteError::Unknown) => return Err(Error::UnknownMessage),
+        Err(DeleteError::Denied) => return Err(Error::PermissionDenied),
+        Err(DeleteError::Io(error)) => {
+            eprintln!("Could not delete a message in room {room}: {error}");
+            return Err(Error::StorageUnavailable);
+        }
+    };
+    let (readers, reply, audit) = {
+        let mut state = member.lobby.lock().unwrap();
+        let readers: Vec<_> = state
+            .peers
+            .iter()
+            .filter(|peer| state.rooms.may_access_room(peer.stream, room))
+            .map(|peer| peer.connection.clone())
+            .collect();
+        let audit = (!own)
+            .then(|| state.rooms.audit_member(member.stream))
+            .flatten()
+            .map(|actor| {
+                online_audit::Entry::with_target(
+                    actor,
+                    None,
+                    online_audit::Action::DeleteMessage { room, message },
+                )
+            });
+        (readers, state.rooms.handle(member.stream, wire_rooms::Request::List), audit)
+    };
+    if let Some(entry) = audit {
+        store.audit.record(&entry);
+    }
+    let mut sends = tokio::task::JoinSet::new();
+    for reader in readers {
+        sends.spawn(async move {
+            let _ = timeout(CHAT_TIMEOUT, online::send_chat(&reader, online::CHAT_CHANGED)).await;
+        });
+    }
+    while sends.join_next().await.is_some() {}
+    reply
 }
 
 fn change_bans(
@@ -1300,6 +1390,7 @@ mod tests {
             server_voice_supported: true,
             server_bans_supported: true,
             role_selection_supported: true,
+            chat_deletion_supported: true,
             rooms: (0..ROOM_LIMIT)
                 .map(|i| Room {
                     id: u32::MAX - i as u32,
