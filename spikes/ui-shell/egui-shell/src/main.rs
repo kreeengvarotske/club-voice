@@ -483,6 +483,7 @@ struct ShellApp {
     join_error: Option<String>,
     /// Kept in memory only, for Reconnect.
     last_form: Option<net::JoinForm>,
+    last_join_as_host: bool,
     /// Start screen details to remember once this connection succeeds.
     pending_login: Option<last_login::LastLogin>,
     /// Owner password typed on the start screen. Memory only, never saved.
@@ -597,6 +598,7 @@ impl ShellApp {
             public_endpoint: String::new(),
             join_error: None,
             last_form: None,
+            last_join_as_host: false,
             pending_login: None,
             owner_password: String::new(),
             owner_auth: None,
@@ -771,6 +773,18 @@ impl ShellApp {
     }
 
     fn start_connect(&mut self, ctx: &egui::Context) {
+        // Disconnect leaves the embedded host running. Use the same verified
+        // owner path as "Join it again", only for its exact local endpoint.
+        if self.certificate_path.is_empty()
+            && self.pinned_certificate.is_none()
+            && self.server_password.is_empty()
+            && self.owner_password.is_empty()
+            && let Some(host) = &self.local_server
+            && self.address.trim() == host.info.address.to_string()
+        {
+            self.host_server(host.reach);
+            return;
+        }
         if self.address.trim().starts_with(local_server::LINK_PREFIX) {
             self.import_guest_link();
             return;
@@ -819,6 +833,7 @@ impl ShellApp {
             });
         self.owner_auth =
             (!self.owner_password.is_empty()).then(|| std::mem::take(&mut self.owner_password));
+        self.last_join_as_host = false;
         self.connect_with(form, ctx);
     }
 
@@ -842,6 +857,7 @@ impl ShellApp {
         };
         self.invite_room = None;
         self.pending_login = None;
+        self.last_join_as_host = true;
         self.owner_auth = Some(info.owner_password.clone());
         self.pinned_certificate = None;
         self.certificate_path.clear();
@@ -2069,6 +2085,14 @@ impl ShellApp {
             Action::Reconnect => {
                 self.disconnected = None;
                 if let (Some(form), Some(ctx)) = (self.last_form.clone(), self.ctx.clone()) {
+                    if self.last_join_as_host
+                        && let Some(host) = &self.local_server
+                        && form.address == host.info.address.to_string()
+                        && form.certificate.as_ref() == Some(&host.info.certificate)
+                        && form.password == host.info.server_password
+                    {
+                        self.owner_auth = Some(host.info.owner_password.clone());
+                    }
                     self.connect_with(form, &ctx);
                 }
                 return;
@@ -6244,6 +6268,50 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod device_label_tests {
+    /// Run with an isolated user data directory, like the embedded LAN tests.
+    #[test]
+    #[ignore]
+    fn primary_button_and_reconnect_restore_embedded_owner() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut app = ShellApp::new(Options {
+            invitation: None,
+            scenario: Scenario::Idle,
+            exit_after: None,
+            role: Role::Member,
+            demo: false,
+        });
+        app.ctx = Some(ctx.clone());
+        app.nickname = "Owner test".into();
+        app.connection_sounds = false;
+        let wait_for_owner = |app: &mut ShellApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while app.snap().role != Role::Owner {
+                app.poll_net();
+                assert!(app.join_error.is_none(), "{:?}", app.join_error);
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "owner sign-in timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(app.live);
+            assert!(app.pending_login.is_none());
+            assert!(!app.local.mic_on);
+        };
+        app.host_server(local_server::Reach::ThisPc);
+        wait_for_owner(&mut app);
+        app.apply_online(Action::Disconnect);
+        assert!(!app.live && app.local_server.is_some());
+        app.start_connect(&ctx);
+        wait_for_owner(&mut app);
+        app.end_session(Some("test disconnect".into()));
+        app.apply_online(Action::Reconnect);
+        wait_for_owner(&mut app);
+        app.stop_server();
+        assert!(!app.live && app.local_server.is_none());
+    }
+
     #[test]
     fn arrival_sound_is_only_for_new_people_in_the_current_room() {
         let before = super::model::demo_snapshot();
