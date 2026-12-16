@@ -31,6 +31,8 @@ use eframe::egui;
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 
+pub mod transfer;
+
 type TokioSender<T> = tokio::sync::mpsc::Sender<T>;
 
 /// What the start screen collects. The password lives only in memory.
@@ -103,6 +105,7 @@ pub enum ControlError {
 
 pub enum NetEvent {
     Connected,
+    IdentityUnavailable,
     Bans(rooms::BanPage),
     /// Could not join. Plain text for the start screen.
     Failed(String),
@@ -327,9 +330,8 @@ fn run(
             .map(|s| (s, key))
         }
         None => {
-            let endpoint = format!("{}:{}", target.host(), target.port());
             OnlineConnection::join_hosted(&target, &form.name, &form.password)
-                .map(|s| (s, server_key("hosted", endpoint.as_bytes())))
+                .map(|s| (s, hosted_key(&target)))
         }
     };
     let ((socket, stream), key) = joined.map_err(|e| Stage::Join(admission_text(e.as_ref())))?;
@@ -345,7 +347,9 @@ fn run(
         refresh: Mutex::new((false, false)),
     });
     // A per-server identity keeps your role on this server across visits.
-    match credential(&key) {
+    let profile = credential(&key);
+    let identity_unavailable = profile.is_err();
+    match profile {
         Ok(credential) => queries.control(Tag::Identify, Request::Identify { credential }),
         Err(_) => queries.control(Tag::Refresh, Request::List),
     };
@@ -354,6 +358,9 @@ fn run(
         legacy_chat,
     });
     events.send(NetEvent::Connected);
+    if identity_unavailable {
+        events.send(NetEvent::IdentityUnavailable);
+    }
 
     let chat_thread = {
         let (events, queries) = (events.clone(), queries.clone());
@@ -603,13 +610,31 @@ fn server_key(name: &str, certificate: &[u8]) -> String {
     hex(context.finish().as_ref())
 }
 
-fn credential(server: &str) -> io::Result<String> {
+fn hosted_key(target: &ServerAddress) -> String {
+    let endpoint = format!("{}:{}", target.host(), target.port());
+    server_key("hosted", endpoint.as_bytes())
+}
+
+fn credential_path(server: &str) -> io::Result<PathBuf> {
     let dir = data_directory()
         .ok_or_else(|| io::Error::other("no data directory"))?
         .join("Club Voice")
         .join("identities");
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{server}.key"));
+    Ok(dir.join(format!("{server}.key")))
+}
+
+fn staged_key(path: &Path, value: &str) -> io::Result<tempfile::NamedTempFile> {
+    let mut temp = tempfile::NamedTempFile::new_in(
+        path.parent().ok_or_else(|| io::Error::other("missing profile directory"))?,
+    )?;
+    io::Write::write_all(&mut temp, value.as_bytes())?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+fn credential(server: &str) -> io::Result<String> {
+    let path = credential_path(server)?;
     match fs::read_to_string(&path) {
         Ok(existing) => return validate(existing),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -620,18 +645,10 @@ fn credential(server: &str) -> io::Result<String> {
         .fill(&mut random)
         .map_err(|_| io::Error::other("no randomness"))?;
     let credential = hex(&random);
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(mut file) => {
-            io::Write::write_all(&mut file, credential.as_bytes())?;
-            file.sync_all()?;
-            Ok(credential)
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => validate(fs::read_to_string(path)?),
-        Err(e) => Err(e),
+    match staged_key(&path, &credential)?.persist_noclobber(&path) {
+        Ok(_) => Ok(credential),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => validate(fs::read_to_string(path)?),
+        Err(e) => Err(e.error),
     }
 }
 
@@ -1018,7 +1035,7 @@ mod tests {
         );
     }
 
-    fn join_local(info: &crate::local_server::HostInfo, name: &str) -> (Session, model::Snapshot) {
+    pub(super) fn join_local(info: &crate::local_server::HostInfo, name: &str) -> (Session, model::Snapshot) {
         let form = JoinForm {
             address: info.address.to_string(),
             name: name.into(),
@@ -1036,7 +1053,7 @@ mod tests {
     }
 
     /// Wait for a reply to `tag` (refreshes may come first).
-    fn reply(s: &Session, tag: &Tag) -> model::Snapshot {
+    pub(super) fn reply(s: &Session, tag: &Tag) -> model::Snapshot {
         loop {
             let (t, snap, _) = snapshot(s, "reply");
             if &t == tag {

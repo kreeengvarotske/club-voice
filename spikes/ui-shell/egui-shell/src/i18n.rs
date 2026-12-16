@@ -194,6 +194,21 @@ const RU_COUNTS: &[(&str, [&str; 3])] = &[("people", ["человек", "чел�
 /// English -> Russian. Keep hints short: tooltips are 300 points wide.
 #[rustfmt::skip]
 const RU: &[(&str, &str)] = &[
+    ("Roles granted during this visit will expire when you leave.", "Выданные сейчас роли будут действовать только до выхода."),
+    ("Transfer my profile", "Перенести мой профиль"),
+    ("Use the same server address or invitation on both computers. Keep the code and password private.", "На обоих компьютерах укажите тот же адрес сервера или приглашение. Храните код и пароль в тайне."),
+    ("Transfer password (12+ characters)", "Пароль переноса (от 12 символов)"),
+    ("Paste the encrypted code here", "Вставьте сюда зашифрованный код"),
+    ("Copy profile code", "Скопировать код профиля"),
+    ("Import profile", "Импортировать профиль"),
+    ("Replace the saved profile for this server", "Заменить сохранённый профиль этого сервера"),
+    ("Choose a transfer password with at least 12 characters.", "Задайте пароль переноса длиной от 12 символов."),
+    ("Profile code copied. Use it with this password on your other computer.", "Код скопирован. На другом компьютере введите его и тот же пароль переноса."),
+    ("Connect to this server once before exporting.", "Перед экспортом подключитесь к этому серверу хотя бы один раз."),
+    ("Check the transfer password, code and server.", "Проверьте пароль переноса, код и выбранный сервер."),
+    ("Profile imported. Disconnect on the other computer before joining.", "Профиль импортирован. Перед входом отключитесь на другом компьютере."),
+    ("Confirm replacement or export your current profile first.", "Подтвердите замену или сначала экспортируйте текущий профиль."),
+    ("Could not read or save the profile.", "Не удалось прочитать или сохранить профиль."),
     ("Stop test", "Остановить проверку"),
     ("Speak and watch the bar. Speech should pass the mark, silence should stay below it.", "Говорите и следите за полосой. Речь должна заходить за отметку, тишина — оставаться ниже."),
     ("Microphone test failed: {0}", "Проверка микрофона не удалась: {0}"),
@@ -861,6 +876,7 @@ mod tests {
         for source in [
             include_str!("main.rs"),
             include_str!("net.rs"),
+            include_str!("net/transfer.rs"),
             include_str!("admin.rs"),
             include_str!("local_server.rs"),
         ] {

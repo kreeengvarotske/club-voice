@@ -518,6 +518,7 @@ struct ShellApp {
     pending_login: Option<last_login::LastLogin>,
     /// Owner password typed on the start screen. Memory only, never saved.
     owner_password: String,
+    transfer: net::transfer::Transfer,
     /// Owner password used by the current connection (and Reconnect).
     owner_auth: Option<String>,
     /// The built-in server, while it runs.
@@ -640,6 +641,7 @@ impl ShellApp {
             last_join_as_host: false,
             pending_login: None,
             owner_password: String::new(),
+            transfer: Default::default(),
             owner_auth: None,
             local_server: None,
             host_lan: false,
@@ -944,6 +946,7 @@ impl ShellApp {
     }
 
     fn connect_with(&mut self, form: net::JoinForm, ctx: &egui::Context) {
+        self.transfer = Default::default();
         self.join_error = None;
         self.last_form = Some(form.clone());
         self.applied_devices = self.selected_devices();
@@ -1034,6 +1037,9 @@ impl ShellApp {
                     }
                 }
                 self.reset_conversations();
+            }
+            E::IdentityUnavailable => {
+                self.toast(tr("Could not read or save the profile."), tr("Roles granted during this visit will expire when you leave."), true);
             }
             E::Failed(text) => {
                 self.pending_login = None;
@@ -2901,6 +2907,7 @@ impl ShellApp {
                                     .desired_width(f32::INFINITY),
                             )
                             .on_hover_text(tr("Sent after you join to get owner rights. Never saved."));
+                            self.transfer.show(ui, &self.address, &self.certificate_path, self.pinned_certificate.as_deref());
                         });
                 });
                 ui.add_space(6.0);
