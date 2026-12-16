@@ -133,11 +133,14 @@ def check_hosted(openssl, directory, stack):
     check = start(stack, "headset_player", ["--check-hosted", f"localhost:{port}"],
                   PASSWORD + "\n",
                   env_overrides={"SSL_CERT_FILE": str(trust), "SSL_CERT_DIR": ""})
-    stdout, stderr = check.communicate(timeout=15)
+    extended = os.environ.get("CLUB_VOICE_EXTENDED_CHECK") == "1"
+    stdout, stderr = check.communicate(timeout=35 if extended else 15)
     if check.returncode or "PASS: hosted network check complete" not in stdout:
         raise RuntimeError(f"hosted network check failed: {stdout}\n{stderr}")
     if "PASS: rejoin, room list, UDP reply and clean departure" not in stdout:
         raise RuntimeError(f"hosted rejoin or UDP probe missing: {stdout}")
+    if extended and stdout.count("Voice path: 20/20 PONG replies") != 2:
+        raise RuntimeError(f"missing extended voice-path results: {stdout}")
     first = join(f"localhost:{port}", "Hosted Alice")
     ready(first, "READY")
     second = join(f"localhost:{port}", "Hosted Boris")

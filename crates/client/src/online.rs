@@ -306,6 +306,11 @@ impl OnlineConnection {
     }
 
     #[cfg(feature = "media-smoke")]
+    pub(crate) fn transport_stats(&self) -> quinn::ConnectionStats {
+        self.connection.stats()
+    }
+
+    #[cfg(feature = "media-smoke")]
     pub(crate) fn list_rooms(&self) -> Result<Reply> {
         self.runtime.block_on(async {
             timeout(CHAT_TIMEOUT, room_request(&self.connection, Request::List)).await?

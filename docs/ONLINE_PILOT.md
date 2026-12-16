@@ -145,6 +145,21 @@ The service runs the configuration check before starting, starts at boot when en
 2. From two different networks, open **club-voice-desktop.exe**, use the same hostname with different display names, and enable the microphone. Exchange one message and speak in both directions. Check mute, deafen and individual volume, then have one person leave and rejoin.
 3. If a direction is silent, copy **Audio diagnostics** from both clients while the affected speaker talks. Retain the check output and the server's recent log lines alongside the report.
 
+### Intermittent replies
+
+Set `CLUB_VOICE_EXTENDED_CHECK=1` in the test process environment and run
+`headset_player --check-hosted HOST:PORT` or `Check-Online.cmd`. The client sends
+20 short PINGs on entry and 20 on rejoin without opening the microphone.
+A partial series still permits the rejoin check and returns a nonzero exit
+status at the end. The default quick check still stops after one reply per session.
+The same variable enables both extended series in `online_smoke.py`.
+
+Compare PONG counts on two networks. QUIC RTT is a transport estimate, not
+mouth-to-ear latency. QUIC loss counters cover outgoing packets on the reporting
+side, including control traffic. Missing PONGs alone cannot establish the direction
+of loss or the proportion of missing speech. Compare against the server's
+`voice_diag` counters for the test session when available.
+
 ### One room for LAN and remote players
 
 Run the host on a machine in the local players' network. Give it a second listener on an address reachable by the remote players, such as its VPN address. Specify both addresses explicitly. For example, from the extracted Windows package:

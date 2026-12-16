@@ -637,25 +637,51 @@ fn check_hosted(address: &str) -> Result<()> {
     let address = address.parse()?;
     let password = club_voice_protocol::online::prompt_password()?;
     let mut previous = None;
+    let extended = env::var_os("CLUB_VOICE_EXTENDED_CHECK").is_some_and(|v| v == "1");
+    let mut incomplete = false;
     for stage in ["initial join", "rejoin"] {
         let (socket, id) = OnlineConnection::join_hosted(&address, "Club Voice check", &password)
             .map_err(|error| format!("{stage}: {error}"))?;
         if previous == Some(id) {
             return Err("Rejoin did not start a new session.".into());
         }
-        let result = check_online_session(&socket, id);
+        let result = check_online_session(&socket, id, extended);
+        let stats = socket.transport_stats();
+        println!(
+            "{stage}: QUIC RTT {:?}, datagrams sent {}, received {}, packets declared lost {}",
+            stats.path.rtt,
+            stats.frame_tx.datagram,
+            stats.frame_rx.datagram,
+            stats.path.lost_packets
+        );
         let departure = leave_online(&socket, id);
-        result?;
-        departure?;
-        println!("PASS: {stage}, room list, UDP reply and clean departure");
+        let complete = result.map_err(|error| format!("{stage}: {error}"))?;
+        departure.map_err(|error| format!("{stage}: {error}"))?;
+        if complete {
+            println!("PASS: {stage}, room list, UDP reply and clean departure");
+        } else {
+            incomplete = true;
+            println!(
+                "WARNING: {stage} and departure succeeded, some voice-path replies were missing"
+            );
+        }
         previous = Some(id);
+    }
+    if incomplete {
+        return Err(
+            "Incomplete voice-path probe series. Compare results on another network.".into(),
+        );
     }
     println!("PASS: hosted network check complete");
     Ok(())
 }
 
 #[cfg(feature = "online")]
-fn check_online_session(socket: &crate::online::OnlineConnection, id: u64) -> Result<()> {
+fn check_online_session(
+    socket: &crate::online::OnlineConnection,
+    id: u64,
+    extended: bool,
+) -> Result<bool> {
     let snapshot = socket
         .list_rooms()?
         .map_err(|_| "The server rejected the room list request.")?;
@@ -667,21 +693,42 @@ fn check_online_session(socket: &crate::online::OnlineConnection, id: u64) -> Re
         return Err("The server did not list this session in its room.".into());
     }
     let ping = club_voice_protocol::media::SessionCommand::Ping.packet(id);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // PONG carries no sequence number. Count responses across the entire
+    // window instead of attributing a delayed reply to the next probe.
+    let count = if extended { 20 } else { 2 };
+    let deadline = Instant::now() + Duration::from_secs(if extended { 10 } else { 2 });
     let mut packet = [0; MAX_DATAGRAM + 1];
-    for _ in 0..2 {
+    let mut replies = 0;
+    for i in 0..count {
+        if Instant::now() >= deadline {
+            return Err("Voice-path probe timed out before all probes could be sent.".into());
+        }
         socket.send(&ping)?;
-        let next = (Instant::now() + Duration::from_secs(1)).min(deadline);
-        while Instant::now() < next {
+        let wait = if extended && i + 1 < count {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(1)
+        };
+        let end = (Instant::now() + wait).min(deadline);
+        while Instant::now() < end {
             match socket.receive(&mut packet) {
-                Ok(n) if &packet[..n] == b"PONG" => return Ok(()),
+                Ok(n) if &packet[..n] == b"PONG" => {
+                    if !extended {
+                        return Ok(true);
+                    }
+                    replies += 1;
+                }
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
                 Err(error) => return Err(error.into()),
             }
         }
     }
-    Err("The server did not answer the voice-path UDP probe.".into())
+    if !extended {
+        return Err("The server did not answer the voice-path UDP probe.".into());
+    }
+    println!("Voice path: {replies}/{count} PONG replies");
+    Ok(replies == count)
 }
 
 #[cfg(feature = "online")]
