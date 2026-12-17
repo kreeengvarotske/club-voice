@@ -1122,25 +1122,44 @@ fn open_desktop_output(
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<(String, cpal::Stream)> {
     let device = resolve_endpoint(host, false, selected)?;
-    let config = config(device.supported_output_configs()?)?;
+    let standard = || -> Result<SupportedStreamConfig> {
+        let format = device.default_output_config()?;
+        if format.channels() == 0
+            || !(8_000..=384_000).contains(&format.sample_rate())
+            || !matches!(
+                format.sample_format(),
+                SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16
+            )
+        {
+            return Err("unsupported default playback format".into());
+        }
+        Ok(format)
+    };
+    let at_48_khz = || config(device.supported_output_configs()?);
+    let config = if cfg!(target_os = "macos") {
+        standard().or_else(|_| at_48_khz())?
+    } else {
+        at_48_khz().or_else(|_| standard())?
+    };
     let stream_config = config.config();
     let channels = usize::from(stream_config.channels);
+    let rate = stream_config.sample_rate;
     let stream = match config.sample_format() {
         SampleFormat::F32 => device.build_output_stream(
             stream_config,
-            desktop_output::<f32>(channels, render),
+            desktop_output::<f32>(channels, rate, render),
             on_error,
             Some(Duration::from_secs(2)),
         ),
         SampleFormat::I16 => device.build_output_stream(
             stream_config,
-            desktop_output::<i16>(channels, render),
+            desktop_output::<i16>(channels, rate, render),
             on_error,
             Some(Duration::from_secs(2)),
         ),
         SampleFormat::U16 => device.build_output_stream(
             stream_config,
-            desktop_output::<u16>(channels, render),
+            desktop_output::<u16>(channels, rate, render),
             on_error,
             Some(Duration::from_secs(2)),
         ),
@@ -1152,9 +1171,11 @@ fn open_desktop_output(
 
 fn desktop_output<T: SizedSample + FromSample<i16>>(
     channels: usize,
+    rate: u32,
     render: DesktopRender,
 ) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send {
     let mut scratch = [0; N];
+    let mut resampler = (rate != 48_000).then(|| OutputResampler::new(rate));
     move |samples, _| {
         let Ok(mut render) = render.try_lock() else {
             samples.fill(T::EQUILIBRIUM);
@@ -1165,10 +1186,63 @@ fn desktop_output<T: SizedSample + FromSample<i16>>(
         tail.fill(T::EQUILIBRIUM);
         for block in samples.chunks_mut(N * channels) {
             let mono = &mut scratch[..block.len() / channels];
-            render(mono);
+            if let Some(resampler) = &mut resampler {
+                resampler.fill(mono, &mut *render);
+            } else {
+                render(mono);
+            }
             for (frame, sample) in block.chunks_exact_mut(channels).zip(mono) {
                 frame.fill(T::from_sample(*sample));
             }
+        }
+    }
+}
+
+// Opus and the mixer run at 48 kHz. Keep integer phase across output callbacks
+// and allocate the input buffer when opening the device, off the audio thread.
+struct OutputResampler {
+    rate: usize,
+    phase: usize,
+    advance: usize,
+    previous: i16,
+    current: i16,
+    source: Vec<i16>,
+}
+
+impl OutputResampler {
+    fn new(rate: u32) -> Self {
+        let rate = rate as usize;
+        Self {
+            rate,
+            phase: 0,
+            advance: 1,
+            previous: 0,
+            current: 0,
+            source: vec![0; (N * 48_000).div_ceil(rate) + 1],
+        }
+    }
+
+    fn fill(&mut self, out: &mut [i16], mut read: impl FnMut(&mut [i16])) {
+        if out.is_empty() {
+            return;
+        }
+        let count = self.advance + (self.phase + (out.len() - 1) * 48_000) / self.rate;
+        let source = &mut self.source[..count];
+        if !source.is_empty() {
+            read(source);
+        }
+        let mut input = source.iter();
+        for sample in out {
+            for _ in 0..self.advance {
+                self.previous = self.current;
+                self.current = *input.next().expect("resampler input count");
+            }
+            let weight = self.phase as f32 / self.rate as f32;
+            let previous = f32::from(self.previous);
+            *sample = (previous + (f32::from(self.current) - previous) * weight) as i16;
+            let next = self.phase + 48_000;
+            self.advance = next / self.rate;
+            self.phase = next % self.rate;
         }
     }
 }
@@ -2369,6 +2443,31 @@ mod tests {
         record(&[-0.5; N]);
         assert!(rx.try_recv().unwrap().1.iter().all(|v| *v == -16383));
     }
+    #[test]
+    fn desktop_resampling_preserves_timing_across_callbacks() {
+        for rate in [8_000, 44_100, 96_000, 384_000] {
+            let render = |sizes: &[usize]| {
+                let mut resampler = OutputResampler::new(rate);
+                let mut consumed = 0;
+                let mut output = Vec::new();
+                for &size in sizes {
+                    let mut block = vec![0; size];
+                    resampler.fill(&mut block, |source| {
+                        for sample in source {
+                            *sample = consumed as i16 % 300;
+                            consumed += 1;
+                        }
+                    });
+                    output.extend(block);
+                }
+                (output, consumed)
+            };
+            let whole = render(&[960]);
+            assert_eq!(whole, render(&[1, 0, 187, 512, 259, 1]));
+            assert_eq!(whole.1, 1 + 959 * 48_000 / rate as usize);
+        }
+    }
+
     #[test]
     fn playback_expires_old_frames_and_deafen_discards_remainder() {
         let state = Arc::new(State::default());
