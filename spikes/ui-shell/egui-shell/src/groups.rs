@@ -1,4 +1,4 @@
-use super::{ShellApp, model, net, popup_frame, tr};
+use super::{ShellApp, model, net, popup_frame, roomy, tr};
 use club_voice_protocol::online::rooms::{
     GroupCommand as Command, GroupPanel, GroupRights as Rights,
 };
@@ -383,7 +383,8 @@ impl ShellApp {
         let modal = egui::Modal::new(egui::Id::unique("cv-groups"))
             .frame(popup_frame())
             .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 60.0).clamp(290.0, 640.0));
+                roomy(ui);
+                ui.set_width((ctx.content_rect().width() - 60.0).clamp(290.0, 820.0));
                 ui.horizontal(|ui| {
                     ui.heading(tr("Groups and privilege keys"));
                     if ui.button("×").clicked() {

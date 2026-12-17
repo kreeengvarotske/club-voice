@@ -110,7 +110,7 @@ fn pal() -> &'static Palette {
     }
 }
 
-const MENU_WIDTH: f32 = 280.0;
+const MENU_WIDTH: f32 = 340.0;
 const MEMBERS_WIDTH: f32 = 248.0;
 const VOICE_ICON_SIZE: f32 = 22.0;
 /// Below this window width the member list hides so the chat stays usable.
@@ -3857,11 +3857,15 @@ impl ShellApp {
         let list_was_open = egui::Popup::is_any_open(ctx);
         let resp = egui::Area::new(egui::Id::unique("cv-popover"))
             .order(egui::Order::Foreground)
+            // Measure the menu against the window height, not egui's 400 px
+            // default, so a long menu is not cut off before its last items.
+            .default_height(ctx.content_rect().height())
             .fixed_pos(anchor)
             .pivot(pivot)
             .constrain(true)
             .show(ctx, |ui| {
                 popup_frame().show(ui, |ui| {
+                    roomy(ui);
                     ui.set_width(MENU_WIDTH);
                     egui::ScrollArea::vertical()
                         .id_salt(("menu", self.popover_frame))
@@ -4230,7 +4234,7 @@ impl ShellApp {
             return;
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&room.name).strong().size(15.0));
+            ui.label(RichText::new(&room.name).strong().size(18.0));
             if room.locked {
                 pill(ui, tr("Password"), pal().accent);
             }
@@ -4350,7 +4354,7 @@ impl ShellApp {
     fn server_menu(&mut self, ui: &mut egui::Ui) {
         if self.live {
             let address = self.server_title();
-            ui.label(RichText::new(&address).strong().size(15.0));
+            ui.label(RichText::new(&address).strong().size(18.0));
             let kind = if self
                 .last_form
                 .as_ref()
@@ -4391,7 +4395,7 @@ impl ShellApp {
             }
             return;
         }
-        ui.label(RichText::new(SERVER_NAME).strong().size(15.0));
+        ui.label(RichText::new(SERVER_NAME).strong().size(18.0));
         ui.label(
             RichText::new(format!("LAN · {SERVER_ADDR}"))
                 .small()
@@ -4712,7 +4716,7 @@ impl ShellApp {
             .frame(popup_frame().inner_margin(egui::Margin::ZERO))
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                let nav_w = (size.x * 0.26).clamp(150.0, 232.0);
+                let nav_w = (size.x * 0.26).clamp(170.0, 270.0);
                 let nav = egui::Rect::from_min_size(rect.min, Vec2::new(nav_w, size.y));
                 let body = egui::Rect::from_min_max(egui::pos2(nav.right(), rect.top()), rect.max);
                 ui.painter().rect_filled(
@@ -4776,14 +4780,15 @@ impl ShellApp {
                 }
                 // Page column: up to 740 wide, centred in the space left.
                 let inner = body.shrink2(Vec2::new(28.0, 22.0));
-                let col_w = (inner.width() - 64.0).clamp(200.0, 740.0);
+                let col_w = (inner.width() - 64.0).clamp(200.0, 920.0);
                 let left = inner.left() + ((inner.width() - 64.0 - col_w) / 2.0).max(0.0);
                 let column = egui::Rect::from_min_size(
                     egui::pos2(left, inner.top()),
                     Vec2::new(col_w, inner.height()),
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
-                    ui.label(RichText::new(selected.label()).strong().size(20.0).color(pal().text));
+                    roomy(ui);
+                    ui.label(RichText::new(selected.label()).strong().size(24.0).color(pal().text));
                     ui.add_space(10.0);
                     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                     egui::ScrollArea::vertical()
@@ -4934,8 +4939,9 @@ impl ShellApp {
         let mut save = false;
         let mut cancel = false;
         let modal = egui::Modal::new(egui::Id::unique("cv-scale")).frame(popup_frame()).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.label(RichText::new(tr("Interface size")).strong().size(16.0));
+            roomy(ui);
+            ui.set_width(560.0);
+            ui.label(RichText::new(tr("Interface size")).strong().size(MODAL_TITLE));
             ui.label(RichText::new(tr("Pick a size. The preview shows it; the window changes when you press Save.")).color(pal().muted));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -5516,8 +5522,9 @@ impl ShellApp {
             let mut submit = false;
             let mut cancel = false;
             let modal = egui::Modal::new(egui::Id::unique("cv-temp-room")).frame(popup_frame()).show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.label(RichText::new(tr("Create a temporary room")).strong().size(16.0));
+                roomy(ui);
+                ui.set_width(460.0);
+                ui.label(RichText::new(tr("Create a temporary room")).strong().size(MODAL_TITLE));
                 ui.label(RichText::new(tr("You move into it right away. It closes 5 minutes after the last person leaves.")).color(pal().muted));
                 ui.add_space(8.0);
                 ui.label(RichText::new(tr("Name")).color(pal().muted));
@@ -5579,11 +5586,12 @@ impl ShellApp {
             let modal = egui::Modal::new(egui::Id::unique("cv-password"))
                 .frame(popup_frame())
                 .show(ctx, |ui| {
-                    ui.set_width(340.0);
+                    roomy(ui);
+                    ui.set_width(440.0);
                     ui.label(
                         RichText::new(trf("Join {0}", &[&room_name]))
                             .strong()
-                            .size(16.0),
+                            .size(MODAL_TITLE),
                     );
                     ui.label(
                         RichText::new(tr("This room asks for a password.")).color(pal().muted),
@@ -5593,7 +5601,7 @@ impl ShellApp {
                         let edit = egui::TextEdit::singleline(&mut p.text)
                             .password(!p.show)
                             .hint_text(tr("Room password"))
-                            .desired_width(250.0);
+                            .desired_width(330.0);
                         let r = ui.add(edit);
                         if r.changed() {
                             p.error = None;
@@ -5687,8 +5695,9 @@ impl ShellApp {
             let modal = egui::Modal::new(egui::Id::unique("cv-confirm"))
                 .frame(popup_frame())
                 .show(ctx, |ui| {
-                    ui.set_width(340.0);
-                    ui.label(RichText::new(title).strong().size(16.0));
+                    roomy(ui);
+                    ui.set_width(440.0);
+                    ui.label(RichText::new(title).strong().size(MODAL_TITLE));
                     ui.add_space(4.0);
                     ui.label(RichText::new(body).color(pal().muted));
                     ui.add_space(10.0);
@@ -5738,7 +5747,8 @@ impl ShellApp {
                     popup_frame()
                         .stroke(Stroke::new(1.0, stroke))
                         .show(ui, |ui| {
-                            ui.set_width(320.0);
+                            roomy(ui);
+                            ui.set_width(380.0);
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(&t.title).strong().color(if t.error {
                                     pal().off
@@ -5916,22 +5926,50 @@ fn nav_item(
     page: SettingsPage,
 ) {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
     if on {
         ui.painter().rect_filled(rect, CornerRadius::same(6), pal().hover);
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), pal().raised);
     }
     ui.painter().text(
-        rect.left_center() + Vec2::new(10.0, 0.0),
+        rect.left_center() + Vec2::new(12.0, 0.0),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(14.5),
+        FontId::proportional(16.5),
         if on { pal().text } else { pal().muted },
     );
     if resp.clicked() {
         *selected = page;
     }
+}
+
+/// Title size for dialog boxes.
+const MODAL_TITLE: f32 = 19.0;
+
+/// Bigger text, buttons and gaps for menus, dialogs and the settings window,
+/// so they are easier to read and hit. The main window keeps its compact look.
+/// Sizes are set, not multiplied, so calling it twice changes nothing.
+fn roomy(ui: &mut egui::Ui) {
+    let s = ui.style_mut();
+    for (style, font) in &mut s.text_styles {
+        font.size = match style {
+            egui::TextStyle::Small => 12.5,
+            egui::TextStyle::Heading => 22.0,
+            egui::TextStyle::Monospace => 14.0,
+            _ => 15.5,
+        };
+    }
+    let sp = &mut s.spacing;
+    sp.item_spacing = Vec2::new(10.0, 8.0);
+    sp.button_padding = Vec2::new(14.0, 7.0);
+    sp.interact_size.y = 30.0;
+    sp.icon_width = 18.0;
+    sp.icon_width_inner = 10.0;
+    sp.icon_spacing = 7.0;
+    sp.combo_width = sp.combo_width.max(150.0);
+    sp.slider_width = sp.slider_width.max(160.0);
+    sp.text_edit_width = sp.text_edit_width.max(320.0);
 }
 
 fn popup_frame() -> egui::Frame {
@@ -5982,21 +6020,21 @@ fn menu_item(
     };
     let label_g = ui.painter().layout(
         label.to_owned(),
-        FontId::proportional(14.0),
+        FontId::proportional(16.0),
         color,
-        w - 20.0,
+        w - 24.0,
     );
     let sub = blocked.or(caption);
     let sub_color = if enabled { pal().muted } else { pal().dim };
     let sub_g = sub.map(|s| {
         ui.painter().layout(
             s.to_owned(),
-            FontId::proportional(12.0),
+            FontId::proportional(13.5),
             sub_color,
-            w - 20.0,
+            w - 24.0,
         )
     });
-    let h = 12.0 + label_g.size().y + sub_g.as_ref().map_or(0.0, |g| g.size().y + 2.0);
+    let h = 16.0 + label_g.size().y + sub_g.as_ref().map_or(0.0, |g| g.size().y + 2.0);
     let (rect, resp) = ui.allocate_exact_size(
         Vec2::new(w, h),
         if enabled {
@@ -6009,7 +6047,7 @@ fn menu_item(
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), pal().hover);
     }
-    let mut pos = rect.min + Vec2::new(10.0, 6.0);
+    let mut pos = rect.min + Vec2::new(12.0, 8.0);
     let lh = label_g.size().y;
     ui.painter().galley(pos, label_g, color);
     pos.y += lh + 2.0;
