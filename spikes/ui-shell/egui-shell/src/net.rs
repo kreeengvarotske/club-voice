@@ -50,6 +50,7 @@ pub struct JoinForm {
 /// What a room reply belongs to, so the window can word the result.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tag {
+    Groups,
     Refresh,
     Identify,
     VoicePresence,
@@ -104,6 +105,7 @@ pub enum ControlError {
 }
 
 pub enum NetEvent {
+    Groups(rooms::GroupPanel),
     Connected,
     IdentityUnavailable,
     Bans(rooms::BanPage),
@@ -394,6 +396,11 @@ fn run(
                             .unwrap()
                             .pop_front()
                             .unwrap_or(Tag::Refresh);
+                        if tag == Tag::Groups && let Ok(Ok(snapshot)) = &mut result
+                            && let Some(panel) = snapshot.groups.take() {
+                            events.send(NetEvent::Groups(panel));
+                            continue;
+                        }
                         if tag == Tag::ListBans
                             && let Ok(Ok(snapshot)) = &mut result
                             && let Some(page) = snapshot.bans.take()

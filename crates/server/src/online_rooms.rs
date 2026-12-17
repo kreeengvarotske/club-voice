@@ -1,3 +1,4 @@
+pub(crate) mod groups;
 use crate::{
     AdmissionError, online_audit,
     online_room_storage::{Identity, PasswordHash, ROLE_LIMIT, Record, RoleGrants, identity},
@@ -14,7 +15,7 @@ use club_voice_protocol::{
     },
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io,
     time::{Duration, Instant},
 };
@@ -64,6 +65,7 @@ struct Member {
     name: String,
     room: u32,
     role: Role,
+    authenticated_owner: bool,
     identity: Option<Identity>,
     slot: usize,
     voice_presence: Option<VoicePresence>,
@@ -98,7 +100,7 @@ impl Rooms {
 
     pub fn may_access_room(&self, member: u64, room: u32) -> bool {
         self.members.get(&member).is_some_and(|member| {
-            member.room == room && self.rooms[&room].access.can_enter(member.role)
+            member.room == room && self.access_for(member, room).can_enter(member.role)
         })
     }
 
@@ -106,8 +108,7 @@ impl Rooms {
         password: String,
         owner_credential: Option<String>,
         saved: Vec<Record>,
-        managers: BTreeSet<Identity>,
-        moderators: BTreeSet<Identity>,
+        grants: RoleGrants,
     ) -> io::Result<Self> {
         let mut rooms: BTreeMap<_, _> = DEFAULT_ROOMS
             .into_iter()
@@ -151,10 +152,7 @@ impl Rooms {
             members: BTreeMap::new(),
             epoch: 0,
             next_room_id,
-            grants: RoleGrants {
-                managers,
-                moderators,
-            },
+            grants,
             temporary_rooms_enabled: false,
             server_bans_enabled: false,
         };
@@ -180,6 +178,7 @@ impl Rooms {
                 name: request.display_name,
                 room: LOBBY,
                 role: Role::Member,
+                authenticated_owner: false,
                 identity: None,
                 slot,
                 voice_presence: None,
@@ -201,7 +200,7 @@ impl Rooms {
         let target = self.members.get(&target)?;
         let room = &self.rooms[&source.room];
         (target.room == source.room
-            && room.access.can_enter(target.role)
+            && self.access_for(target, source.room).can_enter(target.role)
             && !target.server_voice.is_some_and(|voice| voice.deafened))
         .then_some(GroupRoute {
             epoch: room.voice_epoch,
@@ -211,7 +210,7 @@ impl Rooms {
 
     pub fn may_speak(&self, id: u64) -> bool {
         self.members.get(&id).is_some_and(|member| {
-            let access = self.rooms[&member.room].access;
+            let access = self.access_for(member, member.room);
             access.can_enter(member.role)
                 && access.can_speak(member.role)
                 && !member
@@ -231,7 +230,8 @@ impl Rooms {
                     .ok_or(Error::UnknownMember)?
                     .voice_presence = Some(presence);
             }
-            Request::Join { .. }
+            Request::Groups { .. }
+            | Request::Join { .. }
             | Request::Create { .. }
             | Request::CreateTemporary { .. }
             | Request::Edit { .. }
@@ -250,7 +250,9 @@ impl Rooms {
                 {
                     return Err(Error::PermissionDenied);
                 }
-                self.members.get_mut(&id).unwrap().role = Role::Owner;
+                let current = self.members.get_mut(&id).unwrap();
+                current.role = Role::Owner;
+                current.authenticated_owner = true;
             }
             Request::Identify { credential } => {
                 let identity = identity(&credential).ok_or(Error::InvalidRequest)?;
@@ -265,11 +267,10 @@ impl Rooms {
                     }
                     let current = self.members.get_mut(&id).unwrap();
                     current.identity = Some(identity);
-                    if self.grants.managers.contains(&identity) {
-                        current.role = current.role.with_grant(Privilege::ManageRooms, true);
-                    }
-                    if self.grants.moderators.contains(&identity) {
-                        current.role = current.role.with_grant(Privilege::Moderate, true);
+                    if !current.authenticated_owner {
+                        current.role = self
+                            .grants
+                            .for_login(identity, self.owner_credential.as_deref());
                     }
                 }
             }
@@ -290,7 +291,7 @@ impl Rooms {
         if desired.deleting {
             return Err(Error::Busy);
         }
-        if member.room != room && !desired.access.can_enter(member.role) {
+        if member.room != room && !self.access_for(member, room).can_enter(member.role) {
             return Err(Error::EntryRestricted);
         }
         Ok((
@@ -310,7 +311,10 @@ impl Rooms {
             if desired.deleting || desired.revision != revision {
                 return Err(Error::Busy);
             }
-            if !desired.access.can_enter(self.members[&id].role) {
+            if !self
+                .access_for(&self.members[&id], room)
+                .can_enter(self.members[&id].role)
+            {
                 return Err(Error::EntryRestricted);
             }
             self.move_member(id, previous, room)?;
@@ -358,7 +362,10 @@ impl Rooms {
             if desired.deleting {
                 return Err(Error::Busy);
             }
-            if !desired.access.can_enter(self.members[&target].role) {
+            if !self
+                .access_for(&self.members[&target], room)
+                .can_enter(self.members[&target].role)
+            {
                 return Err(Error::EntryRestricted);
             }
             self.move_member(target, previous, room)?;
@@ -564,6 +571,9 @@ impl Rooms {
 
     pub fn mark_deletion(&mut self, member: u64, room: u32) -> Result<(), Error> {
         self.check_custom_room(member, room)?;
+        if self.grants.groups.uses_room(room) {
+            return Err(Error::ProtectedRoom);
+        }
         if self
             .rooms
             .values()
@@ -616,6 +626,7 @@ impl Rooms {
         }
         let mut grants = self.grants.clone();
         if let Some(identity) = target.identity {
+            grants.groups.clear_server_memberships(identity);
             for (enabled, set) in [
                 (role.can_create_rooms(), &mut grants.managers),
                 (role.can_moderate(), &mut grants.moderators),
@@ -685,7 +696,8 @@ impl Rooms {
             .rooms
             .iter()
             .map(|(&room_id, room)| {
-                let show_roster = room.access.can_enter(member.role)
+                let access = self.access_for(member, room_id);
+                let show_roster = access.can_enter(member.role)
                     && (room.password.is_none()
                         || member.room == room_id
                         || member.role.can_moderate());
@@ -693,7 +705,7 @@ impl Rooms {
                     id: room_id,
                     name: room.name.clone(),
                     parent: room.parent,
-                    access: room.access,
+                    access,
                     locked: room.password.is_some(),
                     temporary: room.temporary.is_some(),
                     members: self
@@ -714,6 +726,8 @@ impl Rooms {
             })
             .collect();
         Ok(Snapshot {
+            groups_supported: self.server_bans_enabled,
+            groups: None,
             current_room: member.room,
             voice_epoch: self.rooms[&member.room].voice_epoch,
             temporary_rooms_enabled: self.temporary_rooms_enabled,
@@ -742,8 +756,7 @@ mod tests {
             "temporary-test-password".into(),
             None,
             vec![],
-            BTreeSet::new(),
-            BTreeSet::new(),
+            RoleGrants::default(),
         )
         .unwrap();
         for id in [1, 2] {

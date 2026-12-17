@@ -1931,6 +1931,8 @@ mod tests {
             server_voice_supported: false,
             server_bans_supported: false,
             role_selection_supported: false,
+            groups_supported: false,
+            groups: None,
             chat_deletion_supported: false,
             bans: None,
             rooms: vec![Room {

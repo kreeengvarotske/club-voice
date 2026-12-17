@@ -203,13 +203,7 @@ impl OnlineHost {
             .map(|store| Bans::load(store.directory()))
             .transpose()?
             .unwrap_or_default();
-        let mut rooms = Rooms::new(
-            password,
-            owner_credential,
-            saved,
-            grants.managers,
-            grants.moderators,
-        )?;
+        let mut rooms = Rooms::new(password, owner_credential, saved, grants)?;
         rooms.server_bans_enabled = store.is_some();
         Ok(HostConfiguration {
             quic: config,
@@ -934,7 +928,11 @@ async fn room_request(member: &Membership, request: wire_rooms::Request) -> wire
                 .rooms
                 .join_verified(id, room, revision)
         }
-        change @ (Request::Create { .. }
+        Request::Groups {
+            command: wire_rooms::GroupCommand::List,
+        } => member.lobby.lock().unwrap().rooms.group_panel(id, None),
+        change @ (Request::Groups { .. }
+        | Request::Create { .. }
         | Request::CreateTemporary { .. }
         | Request::Edit { .. }
         | Request::Delete { .. }
@@ -1208,6 +1206,19 @@ fn change_room_state(
 ) -> wire_rooms::Reply {
     use wire_rooms::{Error, Request};
     match request {
+        Request::Groups { command } => {
+            let store = store.ok_or(Error::StorageUnavailable)?;
+            let change = lobby.lock().unwrap().rooms.plan_groups(id, command)?;
+            store
+                .save_roles(&change.grants)
+                .map_err(|_| Error::StorageUnavailable)?;
+            let reply = lobby
+                .lock()
+                .unwrap()
+                .publish(|rooms| rooms.publish_groups(id, change.grants, change.issued));
+            store.audit.record(&change.audit);
+            reply
+        }
         Request::CreateTemporary { name, password } => {
             let name = name.trim();
             let room = lobby
@@ -1390,6 +1401,8 @@ mod tests {
             server_voice_supported: true,
             server_bans_supported: true,
             role_selection_supported: true,
+            groups_supported: true,
+            groups: None,
             chat_deletion_supported: true,
             rooms: (0..ROOM_LIMIT)
                 .map(|i| Room {

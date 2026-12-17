@@ -613,6 +613,12 @@ impl ShellApp {
     /// Roles and what each may do, then who has the role. Like Discord's
     /// Roles page, but with the server's built-in roles.
     pub(crate) fn admin_roles(&mut self, ui: &mut egui::Ui) {
+        if self.live
+            && self.snap().groups_supported
+            && ui.button(tr("Groups and privilege keys")).clicked()
+        {
+            self.open_groups();
+        }
         let viewer = self.snap().role;
         let me = self.snap().member_id;
         let supported = self.snap().role_selection_supported || (self.demo && !self.live);

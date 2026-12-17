@@ -19,6 +19,225 @@ const UPDATED_LOCK: &str = "updated-private-room-password";
 const BORIS_IDENTITY: &str = "b9bda432dba8920914f02dc414fd07a6d74ffa936f41c66e42dd1a345eef069a";
 const WAIT: Duration = Duration::from_secs(3);
 
+#[tokio::test]
+async fn groups_survive_restart_and_keys_are_single_use() {
+    use rooms::{GroupCommand as G, GroupRights as Rights};
+    let generated = rcgen::generate_simple_self_signed(vec!["voice.test".into()]).unwrap();
+    let cert = generated.cert.der().to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        OnlineHost::bind_with_room_directory(
+            "127.0.0.1:0".parse().unwrap(),
+            cert.clone(),
+            generated.signing_key.serialize_der(),
+            ROOM.into(),
+            Some(OWNER.into()),
+            dir.path().to_path_buf(),
+        )
+        .unwrap()
+    };
+    let endpoint = client_endpoint(cert.clone());
+    let (control, worker) = run_host(start());
+    let address = control.address().unwrap();
+    let (owner, _) = join(&endpoint, address, "Owner").await;
+    let (guest, member) = join(&endpoint, address, "Guest").await;
+    let _owner_updates = watch_chat(&owner);
+    let _guest_updates = watch_chat(&guest);
+    let auth = || Request::AuthenticateOwner {
+        credential: OWNER.into(),
+    };
+    let identify = || Request::Identify {
+        credential: BORIS_IDENTITY.into(),
+    };
+    request(&owner, auth()).await.unwrap();
+    request(&guest, identify()).await.unwrap();
+    let group = |command| Request::Groups { command };
+    let owner_profile = || Request::Identify {
+        credential: "aa".repeat(32),
+    };
+    request(&owner, owner_profile()).await.unwrap();
+    let bind = |enabled| group(G::RememberOwner { enabled });
+    assert!(matches!(
+        request(&guest, bind(true)).await,
+        Err(Error::PermissionDenied)
+    ));
+    assert!(
+        request(&owner, bind(true))
+            .await
+            .unwrap()
+            .groups
+            .unwrap()
+            .owner_bound
+    );
+    let create = || {
+        group(G::Save {
+            id: None,
+            name: "Staff".into(),
+            rights: Rights::Server {
+                create: false,
+                moderate: true,
+            },
+        })
+    };
+    assert!(matches!(
+        request(&guest, create()).await,
+        Err(Error::PermissionDenied)
+    ));
+    let staff = request(&owner, create())
+        .await
+        .unwrap()
+        .groups
+        .unwrap()
+        .groups[0]
+        .id;
+    let issue = || group(G::Issue { group: staff });
+    let token = request(&owner, issue())
+        .await
+        .unwrap()
+        .groups
+        .unwrap()
+        .issued
+        .unwrap();
+    let redeem = || {
+        group(G::Redeem {
+            token: token.clone(),
+        })
+    };
+    assert!(request(&guest, redeem()).await.unwrap().role == Role::Moderator);
+    assert!(
+        !std::fs::read_to_string(dir.path().join("role-grants.json"))
+            .unwrap()
+            .contains(&token[7..])
+    );
+    // Give the owner's request bucket time to refill before the room operations.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let create_room = |name: &str, parent| Request::Create {
+        name: name.into(),
+        parent,
+        password: String::new(),
+        access: RoomAccess {
+            manager_entry: true,
+            manager_voice: true,
+        },
+    };
+    let parent = request(&owner, create_room("Alpha", None))
+        .await
+        .unwrap()
+        .rooms
+        .into_iter()
+        .find(|r| r.name == "Alpha")
+        .unwrap()
+        .id;
+    let child = request(&owner, create_room("Beta", Some(parent)))
+        .await
+        .unwrap()
+        .rooms
+        .into_iter()
+        .find(|r| r.name == "Beta")
+        .unwrap()
+        .id;
+    let enter = || Request::Join {
+        room: child,
+        password: String::new(),
+    };
+    assert!(matches!(
+        request(&guest, enter()).await,
+        Err(Error::EntryRestricted)
+    ));
+    let channel = request(
+        &owner,
+        group(G::Save {
+            id: None,
+            name: "Speakers".into(),
+            rights: Rights::Channel {
+                room: parent,
+                enter: true,
+                speak: true,
+                inherit: true,
+            },
+        }),
+    )
+    .await
+    .unwrap()
+    .groups
+    .unwrap()
+    .groups[1]
+        .id;
+    request(
+        &owner,
+        group(G::Assign {
+            group: channel,
+            member,
+            enabled: true,
+        }),
+    )
+    .await
+    .unwrap();
+    let joined = request(&guest, enter()).await.unwrap();
+    assert!(
+        joined
+            .rooms
+            .iter()
+            .find(|r| r.id == child)
+            .unwrap()
+            .access
+            .can_speak(joined.role)
+    );
+    stop_host(control, worker).await;
+
+    let (control, worker) = run_host(start());
+    let address = control.address().unwrap();
+    let (owner, _) = join(&endpoint, address, "Owner").await;
+    let (guest, _) = join(&endpoint, address, "New nickname").await;
+    let _owner_updates = watch_chat(&owner);
+    let _guest_updates = watch_chat(&guest);
+    assert!(request(&owner, owner_profile()).await.unwrap().role == Role::Owner);
+    let panel = request(&owner, group(G::List))
+        .await
+        .unwrap()
+        .groups
+        .unwrap();
+    assert!(panel.groups[0].keys.is_empty());
+    assert!(panel.groups[0].members[0].2.is_none());
+    assert!(request(&guest, identify()).await.unwrap().role == Role::Moderator);
+    assert!(matches!(
+        request(&guest, redeem()).await,
+        Err(Error::PermissionDenied)
+    ));
+    assert!(request(&guest, enter()).await.is_ok());
+    request(
+        &owner,
+        group(G::Remove {
+            group: staff,
+            grant: panel.groups[0].members[0].0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(request(&guest, Request::List).await.unwrap().role == Role::Member);
+    request(&owner, group(G::Delete { group: channel }))
+        .await
+        .unwrap();
+    assert!(
+        request(&guest, Request::List)
+            .await
+            .unwrap()
+            .rooms
+            .iter()
+            .find(|r| r.id == child)
+            .unwrap()
+            .access
+            .manager_entry
+    );
+    request(&owner, bind(false)).await.unwrap();
+    assert!(request(&owner, Request::List).await.unwrap().role == Role::Member);
+    assert!(matches!(
+        request(&owner, bind(true)).await,
+        Err(Error::PermissionDenied)
+    ));
+    stop_host(control, worker).await;
+}
+
 fn run_host(host: OnlineHost) -> (Arc<OnlineHost>, tokio::task::JoinHandle<()>) {
     let control = Arc::new(host);
     let worker = control.clone();

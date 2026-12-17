@@ -14,6 +14,7 @@ mod admin;
 mod audio_check;
 #[cfg(windows)]
 mod background_keys;
+mod groups;
 mod i18n;
 mod last_login;
 mod local_server;
@@ -479,6 +480,7 @@ struct ShellApp {
     /// Faint wallpaper behind the chat.
     chat_pattern: bool,
     settings_page: Option<SettingsPage>,
+    groups: groups::Editor,
     remember_last_connection: bool,
     mic_live_level: Option<(std::time::Instant, u64)>,
     /// The scale dialog is open with this value; nothing changes until Save.
@@ -612,6 +614,7 @@ impl ShellApp {
             light_theme: false,
             chat_pattern: true,
             settings_page: None,
+            groups: Default::default(),
             remember_last_connection: true,
             mic_live_level: None,
             scale_preview: None,
@@ -960,6 +963,7 @@ impl ShellApp {
     /// Back to the start screen. The form keeps address and name; the
     /// password stays in memory for Reconnect until the app closes.
     fn end_session(&mut self, reason: Option<String>) {
+        self.groups = Default::default();
         self.history_refresh_at = None;
         self.history_refreshing = false;
         self.live_since_refresh = 0;
@@ -1056,6 +1060,7 @@ impl ShellApp {
                 }
             }
             E::Control { tag, result } => self.on_control(tag, result),
+            E::Groups(panel) => self.groups.receive(panel),
             E::Bans(page) => self.receive_ban_page(page),
             E::History { room, lines } => {
                 let refresh = std::mem::take(&mut self.history_refreshing);
@@ -1206,6 +1211,17 @@ impl ShellApp {
         result: Result<(model::Snapshot, bool), net::ControlError>,
     ) {
         use net::Tag;
+        if tag == Tag::Groups {
+            self.groups.pending = false;
+            if let Err(ref err) = result {
+                let message = match err {
+                    net::ControlError::Code(c) => error_text(c).0.to_owned(),
+                    net::ControlError::Transport(_) => tr("The server did not answer.").to_owned(),
+                };
+                self.groups.message = message;
+            }
+            return;
+        }
         if matches!(tag, Tag::ListBans | Tag::Unban) {
             self.admin.bans_loading = false;
         }
@@ -1389,7 +1405,7 @@ impl ShellApp {
                     self.request_bans(None);
                 }
             }
-            Tag::ListBans | Tag::Refresh | Tag::Identify | Tag::VoicePresence => {}
+            Tag::Groups | Tag::ListBans | Tag::Refresh | Tag::Identify | Tag::VoicePresence => {}
         }
         if self.popover.is_some_and(
             |p| matches!(p, Popover::Member { id, .. } if model::member_name(&next, id).is_none()),
@@ -4106,6 +4122,16 @@ impl ShellApp {
         if !model::assigns_roles(viewer) || !supported || role == Role::Owner {
             return;
         }
+        if self.live && self.snap().groups_supported && viewer == Role::Owner {
+            if ui.button(tr("Groups and privilege keys")).clicked() {
+                self.open_groups();
+                self.groups.focus_member = Some(id);
+                self.close_popover();
+            }
+            ui.small(tr(
+                "Setting a direct role removes server group memberships.",
+            ));
+        }
         section(ui, "Role");
         for choice in model::ASSIGNABLE {
             let allowed = model::can_assign_role(viewer, is_self, role, choice);
@@ -4406,6 +4432,13 @@ impl ShellApp {
 
     /// "Server settings..." for the owner, room managers and moderators.
     fn server_admin_items(&mut self, ui: &mut egui::Ui) {
+        if self.live
+            && self.snap().groups_supported
+            && menu_item(ui, tr("Groups and privilege keys"), None, None, false)
+        {
+            self.open_groups();
+            self.close_popover();
+        }
         if !admin::can_open(self.snap().role) {
             return;
         }
@@ -6827,6 +6860,7 @@ impl eframe::App for ShellApp {
             self.open_dm(id);
         }
         self.settings_window(&ctx);
+        self.groups_window(&ctx);
         self.dialogs(&ctx);
         self.ban_window(&ctx);
         self.scale_dialog(&ctx);

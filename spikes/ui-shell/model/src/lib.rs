@@ -111,6 +111,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub role_selection_supported: bool,
     #[serde(default)]
+    pub groups_supported: bool,
+    #[serde(default)]
     pub chat_deletion_supported: bool,
     pub rooms: Vec<Room>,
 }
@@ -763,6 +765,7 @@ pub fn empty_snapshot() -> Snapshot {
         server_voice_supported: false,
         server_bans_supported: false,
         role_selection_supported: false,
+        groups_supported: false,
         chat_deletion_supported: false,
         rooms: Vec::new(),
     }

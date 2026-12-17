@@ -22,6 +22,10 @@ pub(crate) struct Member {
 #[derive(Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(crate) enum Action {
+    Groups {
+        operation: String,
+        group: Option<u32>,
+    },
     Move {
         destination: u32,
     },

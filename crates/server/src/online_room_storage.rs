@@ -18,12 +18,14 @@ use std::{
 const VERSION: u32 = 1;
 const PASSWORD_ROUNDS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 const MAX_RECORD_BYTES: u64 = 4096;
-const MAX_ROLE_FILE_BYTES: u64 = 128 * 1024;
+const MAX_ROLE_FILE_BYTES: u64 = 512 * 1024;
 pub(crate) const ROLE_LIMIT: usize = 256;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RoleGrants {
+    #[serde(default)]
+    pub groups: crate::online_rooms::groups::Directory,
     pub managers: BTreeSet<Identity>,
     pub moderators: BTreeSet<Identity>,
 }
@@ -315,6 +317,7 @@ impl Store {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(RoleGrants {
+                    groups: Default::default(),
                     managers: self.load_legacy_grants(Privilege::ManageRooms)?,
                     moderators: self.load_legacy_grants(Privilege::Moderate)?,
                 });
@@ -335,7 +338,11 @@ impl Store {
 
     pub fn save_roles(&self, grants: &RoleGrants) -> io::Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(&self.directory)?;
-        file.write_all(&rooms::encode(grants)?)?;
+        let bytes = rooms::encode(grants)?;
+        if bytes.len() as u64 > MAX_ROLE_FILE_BYTES {
+            return Err(invalid_record());
+        }
+        file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         file.persist(self.directory.join("role-grants.json"))?;
         Ok(())

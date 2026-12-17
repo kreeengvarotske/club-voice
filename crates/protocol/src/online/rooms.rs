@@ -8,6 +8,9 @@ pub const REPLY_LIMIT: usize = 12 * 1024;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Request {
+    Groups {
+        command: GroupCommand,
+    },
     List,
     SetVoicePresence {
         presence: VoicePresence,
@@ -211,6 +214,10 @@ pub struct Room {
 
 #[derive(Deserialize, Serialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<GroupPanel>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub groups_supported: bool,
     pub current_room: u32,
     pub member_id: u64,
     pub role: Role,
@@ -277,6 +284,75 @@ pub enum Error {
     SharedStaffAddress,
     ResponseTooLarge,
     UnknownMessage,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum GroupCommand {
+    RememberOwner {
+        enabled: bool,
+    },
+    List,
+    Save {
+        id: Option<u32>,
+        name: String,
+        rights: GroupRights,
+    },
+    Delete {
+        group: u32,
+    },
+    Assign {
+        group: u32,
+        member: u64,
+        enabled: bool,
+    },
+    Remove {
+        group: u32,
+        grant: u32,
+    },
+    Issue {
+        group: u32,
+    },
+    Revoke {
+        key: u32,
+    },
+    Redeem {
+        token: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum GroupRights {
+    Server {
+        create: bool,
+        moderate: bool,
+    },
+    Channel {
+        room: u32,
+        enter: bool,
+        speak: bool,
+        inherit: bool,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct GroupView {
+    pub id: u32,
+    pub name: String,
+    pub rights: GroupRights,
+    pub members: Vec<(u32, String, Option<u64>)>,
+    pub keys: Vec<u32>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct GroupPanel {
+    #[serde(default)]
+    pub owner_bound: bool,
+    #[serde(default)]
+    pub can_bind: bool,
+    pub groups: Vec<GroupView>,
+    pub issued: Option<String>,
 }
 
 pub type Reply = Result<Snapshot, Error>;
