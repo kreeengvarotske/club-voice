@@ -970,7 +970,7 @@ async fn room_request(member: &Membership, request: wire_rooms::Request) -> wire
 async fn delete_message(member: &Membership, room: u32, message: u64) -> wire_rooms::Reply {
     use online_chat_history::DeleteError;
     use wire_rooms::Error;
-    let (store, identity, role) = {
+    let (store, identity, staff) = {
         let state = member.lobby.lock().unwrap();
         if !state.rooms.may_access_room(member.stream, room) {
             return Err(Error::PermissionDenied);
@@ -983,9 +983,16 @@ async fn delete_message(member: &Membership, room: u32, message: u64) -> wire_ro
             .history_store(room)
             .cloned()
             .ok_or(Error::StorageUnavailable)?;
-        (store, identity, role)
+        (
+            store,
+            identity,
+            role.can_moderate()
+                || state
+                    .rooms
+                    .extra_rights(member.stream)
+                    .contains(&"delete_messages"),
+        )
     };
-    let staff = role.can_moderate();
     let writer = store.clone();
     let deleted = tokio::task::spawn_blocking(move || {
         let mut own = false;
@@ -1402,6 +1409,7 @@ mod tests {
             server_bans_supported: true,
             role_selection_supported: true,
             groups_supported: true,
+            extra_rights: None,
             groups: None,
             chat_deletion_supported: true,
             rooms: (0..ROOM_LIMIT)

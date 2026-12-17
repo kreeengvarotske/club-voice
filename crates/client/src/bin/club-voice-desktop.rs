@@ -1932,6 +1932,7 @@ mod tests {
             server_bans_supported: false,
             role_selection_supported: false,
             groups_supported: false,
+            extra_rights: None,
             groups: None,
             chat_deletion_supported: false,
             bans: None,

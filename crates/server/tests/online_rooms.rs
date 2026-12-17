@@ -1825,6 +1825,76 @@ async fn authors_and_moderators_delete_messages_and_admins_assign_lower_roles() 
         .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
         .collect::<String>();
     assert!(!journal.contains("from Alice") && !journal.contains("from Bob"));
+    // Granting chat cleanup alone must never permit a kick, server mute or ban.
+    use rooms::{GroupCommand as G, GroupRights as Rights};
+    let op = |command| Request::Groups { command };
+    let save = |id, delete_messages| {
+        op(G::Save {
+            id,
+            name: "Chat helpers".into(),
+            rights: Rights::Custom {
+                create: false,
+                delete_messages,
+                move_members: false,
+                kick: false,
+                mute: false,
+            },
+        })
+    };
+    let group = request(&owner, save(None, true))
+        .await
+        .unwrap()
+        .groups
+        .unwrap()
+        .groups[0]
+        .id;
+    request(
+        &owner,
+        op(G::Assign {
+            group,
+            member: bob_id,
+            enabled: true,
+        }),
+    )
+    .await
+    .unwrap();
+    let snap = request(&bob, Request::List).await.unwrap();
+    assert!(snap.role == Role::Member);
+    assert_eq!(snap.extra_rights.unwrap(), ["delete_messages"]);
+    let target = request(&alice, Request::List).await.unwrap().member_id;
+    for denied in [
+        Request::Kick { member: target },
+        Request::Move {
+            member: target,
+            room: 1,
+        },
+        Request::SetServerVoice {
+            member: target,
+            mic_muted: true,
+            deafened: false,
+        },
+        Request::Ban {
+            member: target,
+            duration_secs: None,
+            reason: String::new(),
+        },
+    ] {
+        assert!(matches!(
+            request(&bob, denied).await,
+            Err(Error::PermissionDenied)
+        ));
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    submit(&alice, 0, "cleanup").await;
+    let message = history(&bob, 0).await.unwrap()[0].id.unwrap();
+    request(&bob, delete(message)).await.unwrap();
+    request(&owner, save(Some(group), false)).await.unwrap();
+    submit(&alice, 0, "protected").await;
+    let message = history(&bob, 0).await.unwrap()[0].id.unwrap();
+    assert!(matches!(
+        request(&bob, delete(message)).await,
+        Err(Error::PermissionDenied)
+    ));
     drop((owner, alice, bob, carol, dave));
     stop_host(control, worker).await;
 }

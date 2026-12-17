@@ -79,6 +79,7 @@ impl AudioCheck {
         output: Option<String>,
         volume: u8,
         mic_volume: u8,
+        processing: (bool, bool),
         previous_capture: Option<thread::JoinHandle<()>>,
         ctx: egui::Context,
     ) -> Self {
@@ -110,6 +111,7 @@ impl AudioCheck {
                     mic.as_deref(),
                     output.as_deref(),
                     (gain, mic_gain),
+                    processing,
                     &stop,
                     &phase,
                     &rms,
@@ -462,6 +464,7 @@ fn echo(
     mic: Option<&str>,
     output: Option<&str>,
     (gain, mic_gain): (f32, f32),
+    (denoise, auto_gain): (bool, bool),
     stop: &AtomicBool,
     phase: &AtomicU8,
     rms: &Arc<AtomicU64>,
@@ -475,6 +478,13 @@ fn echo(
     if stop.load(Relaxed) {
         return Ok(());
     }
+    let rate = if denoise || auto_gain {
+        recording = resample(&recording, rate, 48_000);
+        club_voice_client::headset::process_voice_preview(&mut recording, denoise, auto_gain);
+        48_000
+    } else {
+        rate
+    };
     phase.store(Phase::PlayingBack as u8, Relaxed);
     ctx.request_repaint();
     play(output, stop, move |out_rate| {
@@ -590,6 +600,7 @@ mod tests {
             mic.as_deref(),
             output.as_deref(),
             (0.25, 1.0),
+            (true, true),
             &stop,
             &phase,
             &rms,

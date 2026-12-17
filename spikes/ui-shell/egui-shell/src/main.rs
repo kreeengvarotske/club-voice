@@ -564,6 +564,9 @@ struct ShellApp {
     vad_db: i32,
     /// Mic volume in percent, 0 to 200: how loud others hear you.
     mic_volume: u8,
+    input_profile: u8,
+    denoise: bool,
+    auto_gain: bool,
     /// Voice frames sent so far, to light your own ring while you talk.
     last_sent: u64,
     last_presence: Option<model::VoicePresence>,
@@ -677,6 +680,9 @@ impl ShellApp {
             audio_check: None,
             vad_db: VOICE_ACTIVITY_DB,
             mic_volume: 100,
+            input_profile: 0,
+            denoise: true,
+            auto_gain: false,
             last_sent: 0,
             last_presence: None,
             next_presence_attempt: std::time::Instant::now(),
@@ -1416,6 +1422,14 @@ impl ShellApp {
     }
 
     /// Apply mute, deafen and per-person volume to the live voice session.
+    fn processing(&self) -> (bool, bool) {
+        match self.input_profile {
+            1 => (false, false),
+            2 => (self.denoise, self.auto_gain),
+            _ => (true, true),
+        }
+    }
+
     fn sync_voice_settings(&self) {
         let Some(s) = &self.online else { return };
         let v = s.voice();
@@ -1481,6 +1495,8 @@ impl ShellApp {
         let gate = (self.talk_mode == TalkMode::VoiceActivity).then_some(self.vad_db);
         s.voice().set_activation_threshold(gate);
         s.voice().set_microphone_gain(self.mic_volume);
+        let (denoise, auto_gain) = self.processing();
+        s.voice().set_processing(denoise, auto_gain);
         let me = self.snap().member_id;
         let remote_speakers = s.voice().speaking_members(self.snap().voice_epoch);
         let sent = s.voice().diagnostics().sent;
@@ -1697,6 +1713,9 @@ impl ShellApp {
         self.out_choice = st.output_device;
         self.vad_db = st.voice_activity_db;
         self.mic_volume = st.mic_volume;
+        self.input_profile = st.input_profile;
+        self.denoise = st.denoise;
+        self.auto_gain = st.auto_gain;
         self.talk_mode = if st.voice_activity {
             TalkMode::VoiceActivity
         } else {
@@ -1722,6 +1741,9 @@ impl ShellApp {
             voice_activity: self.talk_mode == TalkMode::VoiceActivity,
             voice_activity_db: self.vad_db,
             mic_volume: self.mic_volume,
+            input_profile: self.input_profile,
+            denoise: self.denoise,
+            auto_gain: self.auto_gain,
             light_theme: self.light_theme,
             chat_pattern: self.chat_pattern,
             show_members: self.show_members,
@@ -3270,7 +3292,8 @@ impl ShellApp {
                     self.message_size,
                     &|line| {
                         deletable
-                            && (model::can_delete_line(viewer, line)
+                            && (self.snap().granted("delete_messages")
+                                || model::can_delete_line(viewer, line)
                                 || demo && line.author == me)
                     },
                     &|name| {
@@ -3996,11 +4019,14 @@ impl ShellApp {
         }
 
         let viewer = self.snap().role;
-        if !viewer.moderates() {
+        let can_move = self.snap().granted("move");
+        let can_kick = self.snap().granted("kick");
+        let can_mute = self.snap().granted("mute");
+        if !(can_move || can_kick || can_mute) {
             return;
         }
         section(ui, "Moderation");
-        let blocked = (!model::can_moderate(viewer, role)).then_some(tr(match role {
+        let blocked = (role != Role::Member && !model::can_moderate(viewer, role)).then_some(tr(match role {
             Role::Owner => "Nobody can move or disconnect the owner",
             _ => "Moderators can act only on regular members",
         }));
@@ -4009,7 +4035,7 @@ impl ShellApp {
         } else {
             tr("Move to room...")
         };
-        if menu_item(
+        if can_move && menu_item(
             ui,
             label,
             Some(tr("Pick the room to put them in")),
@@ -4029,7 +4055,7 @@ impl ShellApp {
                 }),
             });
         }
-        if moving && blocked.is_none() {
+        if can_move && moving && blocked.is_none() {
             let rows: Vec<(RoomId, String, Option<&'static str>)> = self
                 .snap()
                 .rooms
@@ -4061,7 +4087,7 @@ impl ShellApp {
                     }
                 });
         }
-        if menu_item(
+        if can_kick && menu_item(
             ui,
             tr("Disconnect from server..."),
             Some(tr("Asks first. They can reconnect.")),
@@ -4084,7 +4110,7 @@ impl ShellApp {
         let mut mic_muted = flags.is_some_and(|p| p.mic_muted);
         let mut deafened = flags.is_some_and(|p| p.deafened);
         ui.add_enabled_ui(
-            blocked.is_none() && self.live && self.snap().server_voice_supported,
+            can_mute && blocked.is_none() && self.live && self.snap().server_voice_supported,
             |ui| {
                 let mute_changed = ui.checkbox(&mut mic_muted, tr("Server mute")).changed();
                 let deafen_changed = ui.checkbox(&mut deafened, tr("Server deafen")).changed();
@@ -4101,7 +4127,7 @@ impl ShellApp {
                 }
             },
         );
-        if menu_item(
+        if viewer.moderates() && menu_item(
             ui,
             tr("Ban..."),
             Some(tr("For a time or for good, with a reason")),
@@ -5018,6 +5044,30 @@ impl ShellApp {
         if self.talk_mode != before {
             self.save_settings();
         }
+        section(ui, "Input profile");
+        let previous = (self.input_profile, self.denoise, self.auto_gain);
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut self.input_profile, 0, tr("Voice isolation"));
+            ui.radio_value(&mut self.input_profile, 1, tr("Studio"));
+            ui.radio_value(&mut self.input_profile, 2, tr("Custom"));
+        });
+        match self.input_profile {
+            0 => {
+                ui.small(tr("Reduces background noise and levels speech."));
+            }
+            1 => {
+                ui.small(tr(
+                    "Uses your manual microphone level without noise suppression.",
+                ));
+            }
+            _ => {
+                ui.checkbox(&mut self.denoise, tr("Noise suppression (RNNoise)"));
+                ui.checkbox(&mut self.auto_gain, tr("Automatic gain control"));
+            }
+        }
+        if previous != (self.input_profile, self.denoise, self.auto_gain) {
+            self.save_settings();
+        }
         section(ui, "Microphone");
         self.mic_volume_row(ui);
         self.sensitivity_row(ui);
@@ -5421,6 +5471,7 @@ impl ShellApp {
                             self.selected_devices()[1].clone(),
                             self.output_volume,
                             self.mic_volume,
+                            self.processing(),
                             previous_capture,
                             ui.ctx().clone(),
                         ))

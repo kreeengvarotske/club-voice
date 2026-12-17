@@ -67,7 +67,7 @@ impl Directory {
 
     pub(super) fn clear_server_memberships(&mut self, user: Identity) {
         for g in self.groups.values_mut() {
-            if matches!(g.rights, GroupRights::Server { .. }) {
+            if !matches!(g.rights, GroupRights::Channel { .. }) {
                 g.members.retain(|_, (id, _)| *id != user);
             }
         }
@@ -94,6 +94,11 @@ impl RoleGrants {
         let mut manager = self.managers.contains(&user);
         let mut moderator = self.moderators.contains(&user);
         for group in self.groups.groups.values() {
+            if matches!(group.rights, GroupRights::Custom { create: true, .. })
+                && group.contains(user)
+            {
+                manager = true;
+            }
             if let GroupRights::Server { create, moderate } = group.rights
                 && group.contains(user)
             {
@@ -114,6 +119,47 @@ pub(crate) struct Change {
 }
 
 impl Rooms {
+    pub(crate) fn extra_rights(&self, id: u64) -> Vec<&'static str> {
+        let mut rights = Vec::new();
+        if let Some(user) = self.members.get(&id).and_then(|m| m.identity) {
+            for group in self.grants.groups.groups.values() {
+                if let GroupRights::Custom {
+                    delete_messages,
+                    move_members,
+                    kick,
+                    mute,
+                    ..
+                } = group.rights
+                    && group.contains(user)
+                {
+                    for (allowed, name) in [
+                        (delete_messages, "delete_messages"),
+                        (move_members, "move"),
+                        (kick, "kick"),
+                        (mute, "mute"),
+                    ] {
+                        if allowed && !rights.contains(&name) {
+                            rights.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        rights
+    }
+
+    pub(super) fn check_action(&self, actor: u64, target: u64, action: &str) -> Result<(), Error> {
+        if actor != target
+            && self.extra_rights(actor).contains(&action)
+            && self
+                .members
+                .get(&target)
+                .is_some_and(|m| m.role == Role::Member)
+        {
+            return Ok(());
+        }
+        self.authorize_moderation(actor, target)
+    }
     pub(super) fn access_for(&self, member: &Member, room: u32) -> RoomAccess {
         let mut access = self.rooms[&room].access;
         if access.is_open() || member.role.can_create_rooms() {

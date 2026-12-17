@@ -61,6 +61,9 @@ struct State {
     muted: AtomicBool,
     activation_floor: AtomicU64,
     microphone_gain_delta: AtomicI64,
+    noise_suppression: AtomicBool,
+    auto_gain: AtomicBool,
+    mute_epoch: AtomicU64,
     deafened: AtomicBool,
     peer_attenuation: AtomicU64,
     meter_enabled: AtomicBool,
@@ -362,6 +365,96 @@ impl VoiceTransport for crate::online::OnlineConnection {
     }
 }
 
+#[derive(Default)]
+struct SpeechProcessor {
+    filter: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    attenuation: f32,
+    gain: Option<f32>,
+    last_frame: Option<Instant>,
+    epoch: u64,
+}
+
+impl SpeechProcessor {
+    fn process(&mut self, pcm: &mut [i16; N], state: &State, at: Instant) {
+        let epoch = state.mute_epoch.load(Relaxed);
+        if self.epoch != epoch
+            || self
+                .last_frame
+                .is_some_and(|last| at.saturating_duration_since(last) > MAX_AGE)
+        {
+            self.filter = None;
+            self.attenuation = 0.0;
+            self.gain = None;
+        }
+        self.epoch = epoch;
+        self.last_frame = Some(at);
+        if state.noise_suppression.load(Relaxed) {
+            let filter = self
+                .filter
+                .get_or_insert_with(nnnoiseless::DenoiseState::new);
+            const BLOCK: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+            for samples in pcm.chunks_exact_mut(BLOCK) {
+                let input: [f32; BLOCK] = std::array::from_fn(|i| f32::from(samples[i]));
+                let mut output = [0.0; BLOCK];
+                let speech = filter.process_frame(&mut output, &input);
+                // Open quickly for speech, fade down over pauses. Keep some room
+                // tone to avoid chopping soft consonants at the word boundaries.
+                let openness = ((speech - 0.18) / 0.42).clamp(0.0, 1.0);
+                let target = 0.85 * (1.0 - openness);
+                let speed = if target < self.attenuation {
+                    0.95
+                } else {
+                    0.10
+                };
+                let step = (target - self.attenuation) * speed / BLOCK as f32;
+                for (dest, sample) in samples.iter_mut().zip(output) {
+                    self.attenuation += step;
+                    *dest = (sample * (1.0 - self.attenuation)) as i16;
+                }
+            }
+        } else {
+            self.filter = None;
+            self.attenuation = 0.0;
+        }
+        if state.auto_gain.load(Relaxed) {
+            let gain = self.gain.get_or_insert(1.0);
+            let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0) as f32;
+            // Do not amplify silence. Attenuate peaks immediately and recover gradually.
+            let target = if peak < 600.0 || self.attenuation > 0.35 {
+                1.0
+            } else {
+                (16_000.0 / peak).min(2.0)
+            };
+            *gain += (target - *gain) * if target < *gain { 0.35 } else { 0.025 };
+            *gain = gain.min(31_000.0 / peak.max(1.0));
+            for sample in pcm {
+                *sample = (f32::from(*sample) * *gain) as i16;
+            }
+        } else {
+            self.gain = None;
+        }
+    }
+}
+
+/// Apply the same voice processing to a local 48 kHz mono microphone check.
+pub fn process_voice_preview(samples: &mut [f32], denoise: bool, auto_gain: bool) {
+    let state = State::default();
+    state.noise_suppression.store(denoise, Relaxed);
+    state.auto_gain.store(auto_gain, Relaxed);
+    let mut processor = SpeechProcessor::default();
+    let now = Instant::now();
+    for block in samples.chunks_mut(N) {
+        let mut frame = [0; N];
+        for (src, dst) in block.iter().zip(&mut frame) {
+            *dst = (src * 32767.0) as i16;
+        }
+        processor.process(&mut frame, &state, now);
+        for (src, dst) in frame.iter().zip(block) {
+            *dst = f32::from(*src) / 32767.0;
+        }
+    }
+}
+
 fn transmit(
     socket: &impl VoiceTransport,
     rx: Receiver<Frame>,
@@ -376,6 +469,7 @@ fn transmit(
         MAX_PAYLOAD
     };
     let mut seq = 0u32;
+    let mut processor = SpeechProcessor::default();
     let mut heartbeat = Instant::now();
     while state.running.load(Relaxed) {
         let elapsed = heartbeat.elapsed();
@@ -388,7 +482,15 @@ fn transmit(
         };
         match rx.recv_timeout(wait) {
             Ok(_) if !state.running.load(Relaxed) => break,
-            Ok((at, pcm)) if at.elapsed() <= MAX_AGE && !state.muted.load(Relaxed) => {
+            Ok((at, mut pcm)) if at.elapsed() <= MAX_AGE && !state.muted.load(Relaxed) => {
+                processor.process(&mut pcm, state, at);
+                if state.muted.load(Relaxed)
+                    || processor.epoch != state.mute_epoch.load(Relaxed)
+                    || at.elapsed() > MAX_AGE
+                {
+                    state.dropped_capture.fetch_add(1, Relaxed);
+                    continue;
+                }
                 let payload = &mut packet[HEADER..HEADER + max_payload];
                 let size = encoder.encode(&pcm, payload)?;
                 let sent_us = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as u64;
@@ -1432,7 +1534,9 @@ impl VoiceControls {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.state.muted.store(muted, Relaxed);
+        if self.state.muted.swap(muted, Relaxed) != muted {
+            self.state.mute_epoch.fetch_add(1, Relaxed);
+        }
     }
 
     pub fn is_muted(&self) -> bool {
@@ -1444,6 +1548,11 @@ impl VoiceControls {
             (32_768.0 * 10f64.powf(f64::from(db.clamp(-60, -15)) / 20.0)).round() as u64
         });
         self.state.activation_floor.store(floor, Relaxed);
+    }
+
+    pub fn set_processing(&self, denoise: bool, auto_gain: bool) {
+        self.state.noise_suppression.store(denoise, Relaxed);
+        self.state.auto_gain.store(auto_gain, Relaxed);
     }
 
     pub fn set_microphone_gain(&self, percent: u8) {
@@ -2186,6 +2295,44 @@ mod tests {
         latency.record(MAX_AGE);
         assert_eq!(latency.p95(), Some((20, 1)));
     }
+    #[test]
+    fn processing_preserves_studio_audio_and_attenuates_stationary_noise() {
+        let state = State::default();
+        let mut processor = SpeechProcessor::default();
+        let mut seed = 42u32;
+        let mut noise = || -> [i16; N] {
+            std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 21) as i16 - 1024
+            })
+        };
+        let mut pcm = noise();
+        let original = pcm;
+        let now = Instant::now();
+        processor.process(&mut pcm, &state, now);
+        assert_eq!(pcm, original);
+        state.noise_suppression.store(true, Relaxed);
+        let energy = |data: &[i16]| data.iter().map(|&x| i64::from(x).pow(2)).sum::<i64>();
+        let (mut before, mut after) = (0, 0);
+        for i in 0..100 {
+            pcm = noise();
+            let raw = energy(&pcm);
+            processor.process(&mut pcm, &state, now + Duration::from_millis(i * 20));
+            if i >= 20 {
+                before += raw;
+                after += energy(&pcm);
+            }
+        }
+        let ratio = after as f64 / before as f64;
+        eprintln!("Stationary noise power ratio: {ratio:.4}");
+        assert!(ratio < 0.5);
+        state.noise_suppression.store(false, Relaxed);
+        state.auto_gain.store(true, Relaxed);
+        pcm.fill(32767);
+        processor.process(&mut pcm, &state, now);
+        assert!(pcm.iter().all(|&x| x > 0 && x <= 31000));
+    }
+
     #[test]
     fn idle_sender_heartbeats_and_stops_when_capture_closes() {
         let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

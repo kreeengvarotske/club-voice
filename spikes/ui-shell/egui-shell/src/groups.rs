@@ -98,15 +98,42 @@ impl Editor {
             self.form = Some(Form {
                 id: None,
                 name: String::new(),
-                rights: Rights::Server {
-                    create: false,
-                    moderate: false,
+                rights: if snap.extra_rights.is_some() {
+                    Rights::Custom {
+                        create: false,
+                        delete_messages: false,
+                        move_members: false,
+                        kick: false,
+                        mute: false,
+                    }
+                } else {
+                    Rights::Server {
+                        create: false,
+                        moderate: false,
+                    }
                 },
             });
         }
         if let Some(form) = &mut self.form {
             ui.text_edit_singleline(&mut form.name);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if snap.extra_rights.is_some()
+                    && ui
+                        .selectable_label(
+                            matches!(form.rights, Rights::Custom { .. }),
+                            tr("Custom role"),
+                        )
+                        .clicked()
+                    && !matches!(form.rights, Rights::Custom { .. })
+                {
+                    form.rights = Rights::Custom {
+                        create: false,
+                        delete_messages: false,
+                        move_members: false,
+                        kick: false,
+                        mute: false,
+                    };
+                }
                 if ui
                     .selectable_label(
                         matches!(form.rights, Rights::Server { .. }),
@@ -137,9 +164,27 @@ impl Editor {
                 }
             });
             match &mut form.rights {
+                Rights::Custom {
+                    create,
+                    delete_messages,
+                    move_members,
+                    kick,
+                    mute,
+                } => {
+                    ui.strong(tr("Roles and permissions"));
+                    ui.checkbox(create, tr("Create and enter manager rooms"));
+                    ui.checkbox(move_members, tr("Move participants"));
+                    ui.checkbox(kick, tr("Kick participants"));
+                    ui.checkbox(mute, tr("Mute and deafen participants"));
+                    ui.checkbox(delete_messages, tr("Delete anyone's messages"));
+                    ui.small(tr("Delete other people's messages in rooms you can access. Own messages can always be deleted."));
+                }
                 Rights::Server { create, moderate } => {
                     ui.checkbox(create, tr("Create and enter manager rooms"));
                     ui.checkbox(moderate, tr("Moderate across the server"));
+                    ui.small(tr(
+                        "Full moderation includes bans and deleting other people's messages.",
+                    ));
                     ui.label(tr("Together these rights grant administrator access."));
                 }
                 Rights::Channel {
@@ -188,6 +233,26 @@ impl Editor {
             ui.separator();
             ui.strong(&group.name);
             match group.rights {
+                Rights::Custom {
+                    create,
+                    delete_messages,
+                    move_members,
+                    kick,
+                    mute,
+                } => {
+                    ui.label(tr("Custom role"));
+                    for (allowed, label) in [
+                        (create, tr("Create and enter manager rooms")),
+                        (move_members, tr("Move participants")),
+                        (kick, tr("Kick participants")),
+                        (mute, tr("Mute and deafen participants")),
+                        (delete_messages, tr("Delete anyone's messages")),
+                    ] {
+                        if allowed {
+                            ui.label(label);
+                        }
+                    }
+                }
                 Rights::Server { create, moderate } => {
                     ui.label(tr("Server group"));
                     if create {

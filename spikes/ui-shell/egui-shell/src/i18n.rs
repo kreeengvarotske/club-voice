@@ -194,6 +194,23 @@ const RU_COUNTS: &[(&str, [&str; 3])] = &[("people", ["человек", "чел�
 /// English -> Russian. Keep hints short: tooltips are 300 points wide.
 #[rustfmt::skip]
 const RU: &[(&str, &str)] = &[
+    ("Custom role", "Своя роль"),
+    ("Move participants", "Перемещать участников"),
+    ("Kick participants", "Выгонять участников"),
+    ("Mute and deafen participants", "Отключать микрофон и звук участников"),
+    ("Delete other people's messages in rooms you can access. Own messages can always be deleted.", "Позволяет удалять чужие сообщения в доступных комнатах. Свои сообщения можно удалять без этого права."),
+    ("Roles and permissions", "Роли и права доступа"),
+    ("Voice isolation", "Изоляция голоса"),
+    ("Studio", "Студия"),
+    ("Custom", "Пользовательский"),
+    ("Input profile", "Профиль ввода"),
+    ("Noise suppression (RNNoise)", "Шумоподавление (RNNoise)"),
+    ("Automatic gain control", "Автоматическая регулировка усиления"),
+    ("Reduces background noise and levels speech.", "Уменьшает фоновый шум и выравнивает громкость речи."),
+    ("Uses your manual microphone level without noise suppression.", "Только ручная громкость микрофона, без шумоподавления."),
+    ("Create and edit roles", "Создать или изменить роли"),
+    ("Standard roles", "Стандартные роли"),
+    ("Full moderation includes bans and deleting other people's messages.", "Полная модерация включает баны и удаление чужих сообщений."),
     ("Remember this profile as owner", "Запомнить этот профиль владельца"),
     ("Revoke automatic owner login", "Отозвать автоматический вход владельца"),
     ("Anyone with a copy of this profile will also have owner access.", "Все копии этого профиля получат права владельца."),

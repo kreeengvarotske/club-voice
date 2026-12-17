@@ -113,6 +113,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub groups_supported: bool,
     #[serde(default)]
+    pub extra_rights: Option<Vec<String>>,
+    #[serde(default)]
     pub chat_deletion_supported: bool,
     pub rooms: Vec<Room>,
 }
@@ -146,6 +148,15 @@ pub fn is_builtin_room(id: RoomId) -> bool {
     BUILTIN_ROOMS.contains(&id)
 }
 
+impl Snapshot {
+    pub fn granted(&self, right: &str) -> bool {
+        self.role.moderates()
+            || self
+                .extra_rights
+                .as_ref()
+                .is_some_and(|rights| rights.iter().any(|r| r == right))
+    }
+}
 pub fn can_enter(room: &Room, viewer: Role) -> bool {
     !room.access.manager_entry || viewer.manages_rooms()
 }
@@ -766,6 +777,7 @@ pub fn empty_snapshot() -> Snapshot {
         server_bans_supported: false,
         role_selection_supported: false,
         groups_supported: false,
+        extra_rights: None,
         chat_deletion_supported: false,
         rooms: Vec::new(),
     }

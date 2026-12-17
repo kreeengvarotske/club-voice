@@ -615,7 +615,13 @@ impl ShellApp {
     pub(crate) fn admin_roles(&mut self, ui: &mut egui::Ui) {
         if self.live
             && self.snap().groups_supported
-            && ui.button(tr("Groups and privilege keys")).clicked()
+            && ui
+                .button(if self.snap().role == Role::Owner {
+                    tr("Create and edit roles")
+                } else {
+                    tr("Groups and privilege keys")
+                })
+                .clicked()
         {
             self.open_groups();
         }
@@ -623,6 +629,7 @@ impl ShellApp {
         let me = self.snap().member_id;
         let supported = self.snap().role_selection_supported || (self.demo && !self.live);
         let everyone = model::server_members(self.snap(), "");
+        ui.strong(tr("Standard roles"));
         let mut roles = vec![Role::Owner, Role::RoomManagerModerator, Role::Moderator];
         if everyone.iter().any(|m| m.role == Role::RoomManager) {
             roles.push(Role::RoomManager);

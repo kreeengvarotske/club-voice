@@ -352,7 +352,7 @@ impl Rooms {
     }
 
     pub fn moderate_move(&mut self, actor: u64, target: u64, room: u32) -> Reply {
-        self.authorize_moderation(actor, target)?;
+        self.check_action(actor, target, "move")?;
         let previous = self.members[&target].room;
         if previous != room {
             let desired = self.rooms.get(&room).ok_or(Error::MissingRoom)?;
@@ -384,7 +384,7 @@ impl Rooms {
     }
 
     pub fn moderate_kick(&mut self, actor: u64, target: u64) -> Reply {
-        self.authorize_moderation(actor, target)?;
+        self.check_action(actor, target, "kick")?;
         self.leave(target);
         self.snapshot(actor)
     }
@@ -395,7 +395,7 @@ impl Rooms {
         target: u64,
         restrictions: VoicePresence,
     ) -> Result<(Snapshot, bool), Error> {
-        self.authorize_moderation(actor, target)?;
+        self.check_action(actor, target, "mute")?;
         let member = self.members.get_mut(&target).unwrap();
         let next = (restrictions.mic_muted || restrictions.deafened).then_some(restrictions);
         let changed = member.server_voice != next;
@@ -727,6 +727,12 @@ impl Rooms {
             .collect();
         Ok(Snapshot {
             groups_supported: self.server_bans_enabled,
+            extra_rights: Some(
+                self.extra_rights(id)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            ),
             groups: None,
             current_room: member.room,
             voice_epoch: self.rooms[&member.room].voice_epoch,
