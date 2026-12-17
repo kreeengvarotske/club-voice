@@ -346,11 +346,12 @@ impl ShellApp {
         let modal = egui::Modal::new(egui::Id::unique("cv-ban"))
             .frame(popup_frame())
             .show(ctx, |ui| {
-                ui.set_width(340.0);
+                roomy(ui);
+                ui.set_width(440.0);
                 ui.label(
                     RichText::new(trf("Ban {0}?", &[&form.name]))
                         .strong()
-                        .size(16.0),
+                        .size(MODAL_TITLE),
                 );
                 ui.add_enabled_ui(!form.sending, |ui| {
                     ui.label(tr("Reason"));
@@ -1095,12 +1096,12 @@ mod tests {
 /// A role tab on the Roles page: colour dot, name and how many have it.
 fn role_chip(ui: &mut egui::Ui, role: Role, count: usize, on: bool) -> egui::Response {
     let color = role_color(role).unwrap_or(pal().muted);
-    let font = FontId::proportional(14.0);
+    let font = FontId::proportional(15.5);
     let text = format!("{}  · {count}", role_name(role));
     let galley = ui
         .painter()
         .layout_no_wrap(text, font, if on { pal().text } else { color });
-    let size = Vec2::new(galley.size().x + 36.0, 30.0);
+    let size = Vec2::new(galley.size().x + 38.0, 34.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let fill = if on {
         pal().hover
@@ -1109,9 +1110,9 @@ fn role_chip(ui: &mut egui::Ui, role: Role, count: usize, on: bool) -> egui::Res
     } else {
         pal().sidebar
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(15), fill);
+    ui.painter().rect_filled(rect, CornerRadius::same(17), fill);
     if on {
-        ui.painter().rect_stroke(rect, CornerRadius::same(15), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, CornerRadius::same(17), Stroke::new(1.0, color), egui::StrokeKind::Inside);
     }
     ui.painter()
         .circle_filled(egui::pos2(rect.left() + 15.0, rect.center().y), 5.0, color);
