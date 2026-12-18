@@ -365,9 +365,11 @@ impl VoiceTransport for crate::online::OnlineConnection {
     }
 }
 
+mod spectral;
+
 #[derive(Default)]
 struct SpeechProcessor {
-    filter: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    filter: Option<spectral::Suppressor>,
     attenuation: f32,
     gain: Option<f32>,
     last_frame: Option<Instant>,
@@ -389,29 +391,8 @@ impl SpeechProcessor {
         self.epoch = epoch;
         self.last_frame = Some(at);
         if state.noise_suppression.load(Relaxed) {
-            let filter = self
-                .filter
-                .get_or_insert_with(nnnoiseless::DenoiseState::new);
-            const BLOCK: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
-            for samples in pcm.chunks_exact_mut(BLOCK) {
-                let input: [f32; BLOCK] = std::array::from_fn(|i| f32::from(samples[i]));
-                let mut output = [0.0; BLOCK];
-                let speech = filter.process_frame(&mut output, &input);
-                // Open quickly for speech, fade down over pauses. Keep some room
-                // tone to avoid chopping soft consonants at the word boundaries.
-                let openness = ((speech - 0.18) / 0.42).clamp(0.0, 1.0);
-                let target = 0.85 * (1.0 - openness);
-                let speed = if target < self.attenuation {
-                    0.95
-                } else {
-                    0.10
-                };
-                let step = (target - self.attenuation) * speed / BLOCK as f32;
-                for (dest, sample) in samples.iter_mut().zip(output) {
-                    self.attenuation += step;
-                    *dest = (sample * (1.0 - self.attenuation)) as i16;
-                }
-            }
+            let filter = self.filter.get_or_insert_with(spectral::Suppressor::new);
+            self.attenuation = filter.process(pcm);
         } else {
             self.filter = None;
             self.attenuation = 0.0;

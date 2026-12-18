@@ -609,7 +609,7 @@ pub fn now_clock() -> String {
 // Same key and file layout as the server team's desktop client, so both
 // clients present the same identity to a server.
 
-fn server_key(name: &str, certificate: &[u8]) -> String {
+pub(crate) fn server_key(name: &str, certificate: &[u8]) -> String {
     let mut context = digest::Context::new(&digest::SHA256);
     context.update(name.to_ascii_lowercase().as_bytes());
     context.update(&[0]);

@@ -10,12 +10,12 @@ rust-version.workspace = true
 default = ["sdk-evaluation", "audio-device-probe"]
 sdk-evaluation = ["dep:shared-runtime", "dep:tokio"]
 audio-device-probe = ["dep:cpal"]
-media-smoke = ["dep:opus-roundtrip-spike", "dep:nnnoiseless"]
+media-smoke = ["dep:opus-roundtrip-spike", "dep:realfft"]
 online = ["club-voice-protocol/online", "dep:quinn", "dep:rustls-native-certs", "dep:tokio", "tokio/net", "tokio/rt-multi-thread", "tokio/sync"]
 desktop = ["online", "media-smoke", "audio-device-probe", "sdk-evaluation", "dep:eframe", "dep:ring", "dep:tempfile", "dep:serde", "dep:serde_json", "dep:keyring"]
 
 [dependencies]
-nnnoiseless = { version = "=0.5.2", default-features = false, optional = true }
+realfft = { version = "3.5.1", optional = true }
 tokio = { workspace = true, optional = true }
 quinn = { workspace = true, optional = true }
 rustls-native-certs = { version = "0.8", optional = true }

@@ -25,6 +25,7 @@ pub const MIN_WINDOW: [f32; 2] = [640.0, 420.0];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
+    pub listener_levels: std::collections::BTreeMap<String, u8>,
     pub scale: f32,
     pub message_size: f32,
     /// Interface language; `None` follows the system language.
@@ -63,6 +64,7 @@ impl Default for Settings {
             voice_activity: false,
             voice_activity_db: DEFAULT_VOICE_ACTIVITY_DB,
             mic_volume: 100,
+            listener_levels: Default::default(),
             input_profile: 0,
             denoise: true,
             auto_gain: false,
@@ -120,6 +122,16 @@ impl Settings {
                         i64::from(*VOICE_ACTIVITY_DB_RANGE.end()),
                     ) as i32
                 }),
+            listener_levels: v["listener_levels"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, value)| {
+                    let level = value.as_u64()?;
+                    (key.len() == 64 && level <= 200 && level != 100)
+                        .then(|| (key.clone(), level as u8))
+                })
+                .collect(),
             input_profile: v["input_profile"].as_u64().filter(|n| *n <= 2).unwrap_or(0) as u8,
             denoise: v["denoise"].as_bool().unwrap_or(d.denoise),
             auto_gain: v["auto_gain"].as_bool().unwrap_or(d.auto_gain),
@@ -157,6 +169,7 @@ impl Settings {
             "output_device": self.output_device,
             "voice_activity": self.voice_activity,
             "voice_activity_db": self.voice_activity_db,
+            "listener_levels": self.listener_levels,
             "input_profile": self.input_profile,
             "denoise": self.denoise,
             "auto_gain": self.auto_gain,
@@ -225,6 +238,7 @@ mod tests {
             voice_activity_db: -34,
             output_volume: 40,
             mic_volume: 130,
+            listener_levels: [("b".repeat(64), 165)].into(),
             input_profile: 2,
             denoise: false,
             auto_gain: true,
@@ -252,6 +266,7 @@ mod tests {
             voice_activity: true,
             voice_activity_db: -52,
             mic_volume: 150,
+            listener_levels: [("a".repeat(64), 38)].into(),
             input_profile: 1,
             denoise: true,
             auto_gain: false,

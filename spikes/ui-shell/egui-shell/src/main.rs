@@ -564,6 +564,7 @@ struct ShellApp {
     vad_db: i32,
     /// Mic volume in percent, 0 to 200: how loud others hear you.
     mic_volume: u8,
+    listener_levels: std::collections::BTreeMap<String, u8>,
     input_profile: u8,
     denoise: bool,
     auto_gain: bool,
@@ -680,6 +681,7 @@ impl ShellApp {
             audio_check: None,
             vad_db: VOICE_ACTIVITY_DB,
             mic_volume: 100,
+            listener_levels: Default::default(),
             input_profile: 0,
             denoise: true,
             auto_gain: false,
@@ -1430,6 +1432,28 @@ impl ShellApp {
         }
     }
 
+    fn listener_level(&self, id: MemberId, name: &str) -> u8 {
+        if !self.live || self.listener_levels.is_empty() || id == self.snap().member_id {
+            return self.local.volume_of(id);
+        }
+        let key = net::server_key(self.address.trim(), name.as_bytes());
+        self.listener_levels.get(&key).copied().unwrap_or(100)
+    }
+
+    fn remember_level(&mut self, id: MemberId, name: &str, level: u8) {
+        if !self.live {
+            self.local.set_volume(id, level);
+            return;
+        }
+        let key = net::server_key(self.address.trim(), name.as_bytes());
+        if level == 100 {
+            self.listener_levels.remove(&key);
+        } else {
+            self.listener_levels.insert(key, level);
+        }
+        self.save_settings();
+    }
+
     fn sync_voice_settings(&self) {
         let Some(s) = &self.online else { return };
         let v = s.voice();
@@ -1446,7 +1470,7 @@ impl ShellApp {
             let volume = if self.local.locally_muted.contains(&m.id) {
                 0
             } else {
-                self.local.volume_of(m.id)
+                self.listener_level(m.id, &m.name)
             };
             (m.id, volume)
         }));
@@ -1713,6 +1737,7 @@ impl ShellApp {
         self.out_choice = st.output_device;
         self.vad_db = st.voice_activity_db;
         self.mic_volume = st.mic_volume;
+        self.listener_levels = st.listener_levels;
         self.input_profile = st.input_profile;
         self.denoise = st.denoise;
         self.auto_gain = st.auto_gain;
@@ -1741,6 +1766,7 @@ impl ShellApp {
             voice_activity: self.talk_mode == TalkMode::VoiceActivity,
             voice_activity_db: self.vad_db,
             mic_volume: self.mic_volume,
+            listener_levels: self.listener_levels.clone(),
             input_profile: self.input_profile,
             denoise: self.denoise,
             auto_gain: self.auto_gain,
@@ -2765,7 +2791,7 @@ impl ShellApp {
                         button = button.fill(pal().hover);
                     }
                     let status = self.voice_status(*id);
-                    let volume = self.local.volume_of(*id);
+                    let volume = self.listener_level(*id, &row.label);
                     let volume_label = (volume != 100).then(|| format!("{volume}%"));
                     let labels = [
                         (is_self.then(|| tr("you")), pal().muted),
@@ -3962,7 +3988,7 @@ impl ShellApp {
         self.role_items(ui, id, role, false);
         section(ui, "Only for you");
         let max_vol = 200;
-        let mut vol = (self.local.volume_of(id) as u32).min(max_vol);
+        let mut vol = (self.listener_level(id, &name) as u32).min(max_vol);
         let mut muted = self.local.locally_muted.contains(&id);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Participant volume")).color(pal().text));
@@ -3984,7 +4010,7 @@ impl ShellApp {
             )
             .changed()
         {
-            self.local.set_volume(id, vol as u8);
+            self.remember_level(id, &name, vol as u8);
             self.sync_voice_settings();
         }
         if ui.checkbox(&mut muted, tr("Mute for me")).changed() {
@@ -4014,7 +4040,7 @@ impl ShellApp {
             (vol == 100).then_some(tr("Already at 100%")),
             false,
         ) {
-            self.local.set_volume(id, 100);
+            self.remember_level(id, &name, 100);
             self.sync_voice_settings();
         }
 
@@ -4159,6 +4185,9 @@ impl ShellApp {
             ));
         }
         section(ui, "Role");
+        if self.live {
+            ui.small(tr("Roles follow the saved profile across reconnects."));
+        }
         for choice in model::ASSIGNABLE {
             let allowed = model::can_assign_role(viewer, is_self, role, choice);
             let why = (!allowed).then(|| {
@@ -5013,34 +5042,23 @@ impl ShellApp {
         }
         section(ui, "How you talk");
         let before = self.talk_mode;
-        ui.radio_value(
-            &mut self.talk_mode,
-            TalkMode::PushToTalk,
-            tr("Push to talk"),
-        )
-        .on_hover_text(tr(
-            "Others hear you only while you hold the talk key. Best in loud rooms.",
-        ));
-        ui.label(
-            RichText::new(tr(
-                "Hold the talk key. Others hear you only while it is held.",
-            ))
-            .small()
-            .color(pal().dim),
-        );
-        ui.radio_value(
-            &mut self.talk_mode,
-            TalkMode::VoiceActivity,
-            tr("Voice activity"),
-        )
-        .on_hover_text(tr(
-            "Your mic sends when you speak. Mute it with the mic button or its key.",
-        ));
-        ui.label(
-            RichText::new(tr("Your mic opens when you speak."))
-                .small()
-                .color(pal().dim),
-        );
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(
+                &mut self.talk_mode,
+                TalkMode::VoiceActivity,
+                tr("Voice activity"),
+            );
+            ui.radio_value(
+                &mut self.talk_mode,
+                TalkMode::PushToTalk,
+                tr("Push to talk"),
+            );
+        });
+        ui.small(tr(if self.talk_mode == TalkMode::PushToTalk {
+            "Hold the talk key. Others hear you only while it is held."
+        } else {
+            "Your mic opens when you speak."
+        }));
         if self.talk_mode != before {
             self.save_settings();
         }
@@ -5061,7 +5079,7 @@ impl ShellApp {
                 ));
             }
             _ => {
-                ui.checkbox(&mut self.denoise, tr("Noise suppression (RNNoise)"));
+                ui.checkbox(&mut self.denoise, tr("Adaptive noise suppression"));
                 ui.checkbox(&mut self.auto_gain, tr("Automatic gain control"));
             }
         }
@@ -5070,7 +5088,9 @@ impl ShellApp {
         }
         section(ui, "Microphone");
         self.mic_volume_row(ui);
-        self.sensitivity_row(ui);
+        if self.talk_mode == TalkMode::VoiceActivity {
+            self.sensitivity_row(ui);
+        }
         section(ui, "Volume");
         self.volume_row(ui);
         if ui.button(tr("Reset audio levels")).clicked() {
@@ -5266,13 +5286,23 @@ impl ShellApp {
         });
         let (rms, measuring) = self.microphone_level(ui.ctx());
         let level = input_db(rms);
-        let open = rms > 0 && level >= self.vad_db as f32;
+        let vad = self.talk_mode == TalkMode::VoiceActivity;
+        let open = rms > 0 && (!vad || level >= self.vad_db as f32);
         let (bar, response) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), 16.0),
-            Sense::click_and_drag(),
+            if vad {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
         );
-        let response = response.on_hover_text(tr("Click or drag to move the mark."));
-        if let Some(pos) = response.interact_pointer_pos()
+        let response = if vad {
+            response.on_hover_text(tr("Click or drag to move the mark."))
+        } else {
+            response
+        };
+        if vad
+            && let Some(pos) = response.interact_pointer_pos()
             && (response.dragged() || response.clicked())
         {
             self.set_vad_db(bar_to_db((pos.x - bar.left()) / bar.width()));
@@ -5291,7 +5321,9 @@ impl ShellApp {
             if open { pal().speaking } else { pal().muted },
         );
         let x = meter.left() + meter.width() * db_to_bar(self.vad_db as f32);
-        painter.vline(x, bar.y_range(), Stroke::new(2.0, pal().accent));
+        if vad {
+            painter.vline(x, bar.y_range(), Stroke::new(2.0, pal().accent));
+        }
         let error = self.mic_test.as_ref().and_then(net::MicTest::error);
         ui.horizontal_wrapped(|ui| {
             if let Some(error) = error {
@@ -5318,11 +5350,13 @@ impl ShellApp {
                         .color(pal().dim),
                 );
             }
-            ui.label(
-                RichText::new(trf("Threshold {0} dBFS", &[&self.vad_db]))
-                    .small()
-                    .color(pal().muted),
-            );
+            if vad {
+                ui.label(
+                    RichText::new(trf("Threshold {0} dBFS", &[&self.vad_db]))
+                        .small()
+                        .color(pal().muted),
+                );
+            }
         });
     }
 
@@ -5394,9 +5428,8 @@ impl ShellApp {
     /// Mic sensitivity: where voice activity opens the mic. Further right
     /// is more sensitive (a lower dBFS threshold).
     fn sensitivity_row(&mut self, ui: &mut egui::Ui) {
-        let enabled = self.talk_mode == TalkMode::VoiceActivity;
         ui.add_space(2.0);
-        ui.add_enabled_ui(enabled, |ui| {
+        ui.vertical(|ui| {
             ui.label(RichText::new(tr("Mic sensitivity")).color(pal().muted));
             let mut sens = sensitivity_percent(self.vad_db);
             let resp = ui

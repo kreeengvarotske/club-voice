@@ -36,7 +36,7 @@ stage="$(mktemp -d "$output/.club-voice.XXXXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 app="$stage/Club Voice.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp crates/client/NNNOISELESS-LICENSE.txt "$app/Contents/Resources/"
+
 install -m 755 "$binary" "$app/Contents/MacOS/Club Voice"
 cp tools/macos/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
